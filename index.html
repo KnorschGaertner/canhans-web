@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CANhans WebUSB</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1' y='4' width='14' height='8' rx='2' fill='%23d94f30'/%3E%3Ccircle cx='5' cy='8' r='1.5' fill='%23fff'/%3E%3Ccircle cx='11' cy='8' r='1.5' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="logo">CANhans</span>
+    <span class="sub">dual isolated CAN FD · WebUSB</span>
+  </div>
+  <div class="conn">
+    <span id="devinfo" class="muted">not connected</span>
+    <button id="connect" class="primary">Connect</button>
+    <button id="disconnect" hidden>Disconnect</button>
+  </div>
+</header>
+
+<div id="notice" class="notice" hidden></div>
+
+<main>
+  <section class="channels" id="channels">
+    <!-- one card per channel, filled by app.js -->
+  </section>
+
+  <section class="card send">
+    <h2>Send</h2>
+    <div class="grid send-grid">
+      <label>Channel
+        <select id="tx-ch"></select>
+      </label>
+      <label>Preset
+        <select id="tx-preset"></select>
+      </label>
+      <label>ID (hex)
+        <input id="tx-id" value="123" spellcheck="false" autocomplete="off">
+      </label>
+      <label class="wide">Data (hex)
+        <input id="tx-data" value="DE AD BE EF" spellcheck="false" autocomplete="off">
+      </label>
+    </div>
+    <div class="row checks">
+      <label><input type="checkbox" id="tx-ext"> Extended ID (29 bit)</label>
+      <label><input type="checkbox" id="tx-fd"> CAN FD</label>
+      <label><input type="checkbox" id="tx-brs" checked> Bitrate switch</label>
+      <label><input type="checkbox" id="tx-rtr"> Remote frame</label>
+      <label><input type="checkbox" id="tx-counter"> Counter in bytes 0–3</label>
+    </div>
+    <div class="row actions">
+      <button id="tx-send" class="primary" disabled>Send once</button>
+      <span class="periodic">
+        every <input id="tx-period" type="number" min="1" value="200"> ms
+        <button id="tx-cycle" disabled>Start cyclic</button>
+      </span>
+      <button id="tx-save" class="ghost">Save as preset</button>
+      <button id="tx-delete" class="ghost" hidden>Delete preset</button>
+      <span id="tx-status" class="muted"></span>
+    </div>
+  </section>
+
+  <section class="card dump">
+    <div class="dump-head">
+      <h2>candump</h2>
+      <div class="row dump-controls">
+        <select id="dump-ch">
+          <option value="all">all channels</option>
+        </select>
+        <input id="dump-filter" placeholder="ID filter, e.g. 123, 7E0-7EF" spellcheck="false">
+        <label><input type="checkbox" id="dump-tx" checked> TX</label>
+        <label><input type="checkbox" id="dump-err" checked> errors</label>
+        <label><input type="checkbox" id="dump-ascii"> ASCII</label>
+        <button id="dump-pause">Pause</button>
+        <button id="dump-clear">Clear</button>
+        <button id="dump-save">Save log</button>
+      </div>
+    </div>
+    <div id="dump-stats" class="muted small"></div>
+    <div id="dump" class="dump-body" tabindex="0"></div>
+  </section>
+</main>
+
+<footer class="muted small">
+  Works in Chrome, Edge and other Chromium browsers. Windows: plug and play (WinUSB).
+  Linux: the <code>gs_usb</code> kernel driver owns the device, so use SocketCAN there, see the
+  <a href="https://github.com/Mechming/canhans-web#linux">README</a>.
+  Only one program can use the adapter at a time. ·
+  <a href="https://github.com/Mechming/canhans-web">Source</a>
+</footer>
+
+<template id="channel-tpl">
+  <div class="card channel">
+    <div class="ch-head">
+      <h2 class="ch-name"></h2>
+      <span class="badge state">stopped</span>
+      <span class="counters muted small"></span>
+    </div>
+    <div class="grid ch-grid">
+      <label>Bitrate
+        <select class="bitrate">
+          <option value="10000">10 kbit/s</option>
+          <option value="20000">20 kbit/s</option>
+          <option value="50000">50 kbit/s</option>
+          <option value="100000">100 kbit/s</option>
+          <option value="125000">125 kbit/s</option>
+          <option value="250000">250 kbit/s</option>
+          <option value="500000" selected>500 kbit/s</option>
+          <option value="800000">800 kbit/s</option>
+          <option value="1000000">1 Mbit/s</option>
+        </select>
+      </label>
+      <label>Sample point
+        <select class="sp">
+          <option value="0.75">75 %</option>
+          <option value="0.8">80 %</option>
+          <option value="0.875" selected>87.5 %</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" class="fd" checked> CAN FD</label>
+      <label>Data bitrate
+        <select class="dbitrate">
+          <option value="1000000">1 Mbit/s</option>
+          <option value="2000000" selected>2 Mbit/s</option>
+          <option value="4000000">4 Mbit/s</option>
+          <option value="5000000">5 Mbit/s</option>
+        </select>
+      </label>
+      <label>Data sample point
+        <select class="dsp">
+          <option value="0.7">70 %</option>
+          <option value="0.75" selected>75 %</option>
+          <option value="0.8">80 %</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" class="listen"> Listen only</label>
+      <label class="check"><input type="checkbox" class="loop"> Loopback</label>
+    </div>
+    <div class="row actions">
+      <button class="start primary" disabled>Start</button>
+      <button class="identify ghost" disabled hidden>Blink LED</button>
+      <span class="timing muted small"></span>
+    </div>
+  </div>
+</template>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
