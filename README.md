@@ -1,6 +1,6 @@
 # CANhans WebUSB
 
-**Open it: https://mechming.github.io/canhans-web/**
+**Open it: https://knorschgaertner.github.io/canhans-web/**
 
 A CAN tool that runs entirely in the browser and talks to a **CANhans** adapter (dual isolated CAN FD ↔ USB-C)
 over WebUSB. No install, no driver, no server: the page sends the gs_usb protocol straight to the adapter.
