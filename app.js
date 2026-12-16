@@ -1,3 +1,5 @@
+import { setupDecoder } from './decoder.js';
+import { readAsc, writeAsc } from './asc.js';
 import { GsUsb, FEATURE, VID, PID, lenToDlc, dlcToLen } from './gs_usb.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -98,12 +100,10 @@ function buildChannels(n) {
     sync();
   }
   const sel = $('#tx-ch');
-  const dsel = $('#dump-ch');
   sel.innerHTML = '';
-  dsel.querySelectorAll('option:not([value=all])').forEach((o) => o.remove());
+  if (!imported) setDumpChannels(chUi.map((_, ch) => ch));
   for (let ch = 0; ch < n; ch++) {
     sel.add(new Option(`CAN${ch + 1}`, ch));
-    dsel.add(new Option(`CAN${ch + 1}`, ch));
   }
   sel.value = Math.min(settings.txChannel ?? 0, n - 1);
   refreshControls();
@@ -219,8 +219,17 @@ async function disconnect(gone = false) {
 // ---------- candump ----------
 const MAX_LINES = 5000;
 const MAX_DOM = 1500;
-const lines = [];       // { f, ts }
+const lines = [];
+let imported = null;
+let page = 0;
 let pendingRender = [];
+
+function setDumpChannels(channels) {
+  const select = $('#dump-ch');
+  select.replaceChildren(new Option('all channels', 'all'));
+  for (const ch of channels) select.add(new Option(`CAN${ch + 1}`, ch));
+}
+
 let paused = false;
 let ts0 = null;         // first timestamp (µs) on our clock
 let wall0 = 0;
@@ -253,7 +262,7 @@ function onFrame(f) {
   if (f.overflow) notice(`CAN${f.channel + 1}: the adapter dropped frames (RX overflow).`);
   lines.push(f);
   if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
-  if (!paused) {
+  if (!paused && !imported) {
     pendingRender.push(f);
     if (pendingRender.length === 1) requestAnimationFrame(flushRender);
   }
@@ -300,6 +309,20 @@ function lineEl(f) {
   const d = document.createElement('div');
   if (cls) d.className = cls;
   d.textContent = text;
+  if (f.dir !== 'err' && !f.rtr) {
+    d.classList.add('inspectable');
+    d.title = 'Open this frame in the DBC editor';
+    d.onclick = () => {
+      if (!window.getSelection().toString()) editFrame(f);
+    };
+    const decoded = interpret(f);
+    if (decoded) {
+      const row = document.createElement('div');
+      row.className = 'decoded';
+      row.textContent = decoded;
+      d.append(row);
+    }
+  }
   return d;
 }
 
@@ -315,8 +338,39 @@ function flushRender() {
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
+function showFilePage() {
+  const { name, matches, frames, skipped, missingDate } = imported;
+  const first = page * MAX_DOM;
+  const slice = matches.slice(first, first + MAX_DOM);
+  const box = $('#dump');
+  box.replaceChildren(...slice.map(lineEl));
+  box.scrollTop = 0;
+  $('#asc-info').textContent = [
+    name, `${slice.length ? first + 1 : 0}–${first + slice.length} of ${matches.length} matching (${frames.length} total)`,
+    skipped && `${skipped} invalid frames skipped`,
+    missingDate && 'No readable date, using file modification time',
+  ].filter(Boolean).join(' · ');
+  $('#asc-prev').disabled = page === 0;
+  $('#asc-next').disabled = first + MAX_DOM >= matches.length;
+}
+
+function setFile(file) {
+  imported = file;
+  $('#asc-view').hidden = !file;
+  $('#dump-pause').hidden = $('#dump-clear').hidden = !!file;
+  setDumpChannels(file ? [...new Set(file.frames.map(f => f.channel))].sort((a, b) => a - b) : chUi.map((_, ch) => ch));
+  pendingRender = [];
+  rerender();
+}
+
 function rerender() {
   filterRanges = parseFilter();
+  if (imported) {
+    imported.matches = imported.frames.filter(visible);
+    page = 0;
+    showFilePage();
+    return;
+  }
   const box = $('#dump');
   box.innerHTML = '';
   pendingRender = lines.slice(-MAX_DOM * 2);
@@ -329,8 +383,9 @@ function rerender() {
 }
 
 function saveLog() {
-  const out = lines.filter((f) => f.dir !== 'err' && visible(f)).map((f) => {
-    const t = ((wall0 + f.t) / 1e6).toFixed(6);
+  const startUs = imported ? imported.startMs * 1000 : wall0;
+  const out = (imported?.matches ?? lines.filter(visible)).filter(f => f.dir !== 'err').map((f) => {
+    const t = ((startUs + f.t) / 1e6).toFixed(6);
     const id = f.ext ? hex(f.id, 8) : hex(f.id, 3);
     let body;
     if (f.rtr) body = `${id}#R${f.len}`;
@@ -338,10 +393,14 @@ function saveLog() {
     else body = `${id}#${hexBytes(f.data).replace(/ /g, '')}`;
     return `(${t}) can${f.channel} ${body}${f.dir === 'tx' ? ' T' : ' R'}`;
   });
-  const blob = new Blob([out.join('\n') + '\n'], { type: 'text/plain' });
+  download(out.join('\n') + '\n', 'log');
+}
+
+function download(text, extension) {
+  const blob = new Blob([text], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `canhans-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.log`;
+  a.download = `canhans-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.${extension}`;
   a.click();
   URL.revokeObjectURL(a.href);
 }
@@ -355,7 +414,7 @@ setInterval(async () => {
     $('.counters', el).textContent = `RX ${s.rx} (${s.rxRate}/s) · TX ${s.tx} (${s.txRate}/s)` + (s.err ? ` · ${s.err} err` : '');
     parts.push(`CAN${ch + 1}: ${s.rx} RX, ${s.tx} TX`);
   });
-  $('#dump-stats').textContent = [...parts, `${lines.length} frames buffered`, ...(paused ? ['PAUSED'] : [])].join('  ·  ');
+  $('#dump-stats').textContent = [...parts, `${lines.length} live frames buffered`, ...(paused ? ['PAUSED'] : [])].join('  ·  ');
   if (!gs) return;
   for (let ch = 0; ch < gs.channels.length; ch++) {
     if (!isStarted(ch) || !gs.has(ch, FEATURE.GET_STATE)) continue;
@@ -505,10 +564,42 @@ $('#dump-clear').addEventListener('click', () => {
   rerender();
 });
 $('#dump-save').addEventListener('click', saveLog);
+$('#asc-save').addEventListener('click', () => {
+  const frames = imported?.matches ?? lines.filter(visible);
+  if (!frames.length) return notice('No matching frames to export.');
+  download(writeAsc(frames, imported?.startMs ?? wall0 / 1000), 'asc');
+});
+$('#asc-open').addEventListener('click', () => $('#asc-file').click());
+$('#asc-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = '';
+  try {
+    const log = readAsc(await file.text());
+    log.missingDate = !Number.isFinite(log.startMs);
+    if (log.missingDate) log.startMs = file.lastModified;
+    setFile({ ...log, name: file.name });
+    notice('');
+  } catch (error) {
+    notice(`ASC import failed: ${error.message}`, 'error');
+  }
+});
+$('#asc-prev').addEventListener('click', () => { page--; showFilePage(); });
+$('#asc-next').addEventListener('click', () => { page++; showFilePage(); });
+$('#asc-close').addEventListener('click', () => setFile(null));
 ['#dump-ch', '#dump-tx', '#dump-err', '#dump-ascii'].forEach((s) => $(s).addEventListener('change', rerender));
 $('#dump-filter').addEventListener('input', rerender);
 
 // ---------- start ----------
+const { interpret, editFrame } = setupDecoder({
+  refresh: () => imported ? showFilePage() : rerender(),
+  example: text => {
+    const log = readAsc(text);
+    $('#dump-filter').value = '';
+    $('#dump-tx').checked = true;
+    setFile({ ...log, name: 'demo.asc' });
+  },
+});
 fillPresets();
 $('#tx-preset').value = 0;
 applyPreset(0);

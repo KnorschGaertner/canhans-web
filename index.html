@@ -62,6 +62,19 @@
     </div>
   </section>
 
+  <section class="card dump" id="database">
+    <div class="row">
+      <h2>DBC decoder</h2>
+      <button id="dbc-open" class="primary">Open .dbc</button>
+      <input id="dbc-file" type="file" accept=".dbc" hidden>
+      <button id="dbc-edit">DBC editor ↗</button>
+      <button id="dbc-demo">Try example</button>
+      <label class="check"><input type="checkbox" checked id="dbc-enabled"> Decode in candump</label>
+      <span class="muted small" id="dbc-status">No database loaded</span>
+    </div>
+    <div id="dbc-error" role="alert"></div>
+  </section>
+
   <section class="card dump">
     <div class="dump-head">
       <h2>candump</h2>
@@ -75,9 +88,19 @@
         <label><input type="checkbox" id="dump-ascii"> ASCII</label>
         <button id="dump-pause">Pause</button>
         <button id="dump-clear">Clear</button>
-        <button id="dump-save">Save log</button>
+        <button id="dump-save">Save .log</button>
+        <button id="asc-save">Save .asc</button>
+        <button id="asc-open">Open .asc</button>
+        <input id="asc-file" type="file" accept=".asc" hidden>
       </div>
     </div>
+    <div id="asc-view" hidden>
+      <span id="asc-info" class="small"></span>
+      <button id="asc-prev">Previous</button>
+      <button id="asc-next">Next</button>
+      <button id="asc-close">Back to live</button>
+    </div>
+    <div class="small muted">Click a data frame to open it in a separate DBC editor tab.</div>
     <div id="dump-stats" class="muted small"></div>
     <div id="dump" class="dump-body" tabindex="0"></div>
   </section>

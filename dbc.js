@@ -1,0 +1,364 @@
+// Fixed fields use DBC start bits. A Motorola start bit names the MSB.
+export const key = m => m.id + (m.ext ? 0x80000000 : 0);
+export const hex = n => n.toString(16).toUpperCase();
+export const types = ['hex', 'unsigned', 'signed', 'text', 'group'];
+export const maxDepth = 4;
+const identifier = /^[A-Za-z_]\w*$/;
+const quoted = s => JSON.stringify(s);
+const unquote = s => JSON.parse(s.replace(/\\(?!["\\])/g, '\\\\'));
+const marker = 'CANhans_TLV_v1:';
+
+export function positions(s) {
+  if (!Number.isInteger(s.bits) || s.bits < 1 || s.bits > 64) return [];
+  const bits = [];
+  for (let b = s.start; bits.length < s.bits;) {
+    bits.push(b);
+    b += s.little ? 1 : b % 8 ? -1 : 15;
+  }
+  return bits;
+}
+
+function check(ok, message) {
+  if (!ok) throw new Error(message);
+}
+
+function checkTags(tags, depth) {
+  check(depth <= maxDepth && Array.isArray(tags), 'Invalid TLV nesting');
+  const used = new Set();
+  for (const tag of tags) {
+    check(Number.isInteger(tag.type) && tag.type >= 0 && tag.type <= 255 && !used.has(tag.type),
+      'Use a unique tag from 00 to FF within each group');
+    used.add(tag.type);
+    check(typeof tag.name === 'string' && tag.name.trim() && types.includes(tag.kind), 'Name each TLV field and select a format');
+    if (tag.kind === 'group') checkTags(tag.children, depth + 1);
+  }
+}
+
+// One selector per message. Ranges stay compact even for large selector IDs.
+function cases(s) {
+  if (s.ranges) return s.ranges;
+  if (!s.mux || s.mux === 'M') return [[-Infinity, Infinity]];
+  const n = Number(s.mux.slice(1));
+  return [[n, n]];
+}
+
+// The DBC carries the selector, byte fields and value tables. The comment only
+// identifies this editor layout and records ranges even for empty functions.
+const functionMarker = 'CANhans_Functions_v1:';
+export function functionHeader(codeBytes = 2, lengthBytes = 2, little = false) {
+  const part = (name, offset, width, mux) => ({
+    name, start: offset * 8 + (little ? 0 : 7), bits: width * 8, little, mux,
+    signed: false, factor: 1, offset: 0, unit: '', comment: '', values: {},
+  });
+  return [part('FunctionCode', 0, codeBytes, 'M'), part('PayloadLength', codeBytes, lengthBytes, '')];
+}
+
+export const headerSize = m => (m.signals[0].bits + m.signals[1].bits) / 8;
+export const findFunction = (m, code) => m.functions.find(fn => code >= fn.code && code <= (fn.end ?? fn.code));
+
+function functionSignals(m) {
+  const [selector, length] = m.signals;
+  const values = {};
+  const signals = [{ ...selector, values }, length];
+  for (const fn of m.functions) {
+    values[fn.code] = fn.name;
+    for (const field of fn.fields) {
+      const s = {
+        name: 'F' + fn.code + '_' + field.name, start: (headerSize(m) + field.index) * 8,
+        bits: 8, little: true, signed: false, mux: 'm' + fn.code, factor: 1, offset: 0,
+        unit: '', comment: field.comment, values: Object.fromEntries(field.labels.map(l => [l.value, l.label])),
+      };
+      if (fn.end != null && fn.end !== fn.code) s.ranges = [[fn.code, fn.end]];
+      signals.push(s);
+    }
+  }
+  return signals;
+}
+
+function restoreFunctions(m) {
+  const at = m.comment?.lastIndexOf(functionMarker) ?? -1;
+  if (at < 0) return;
+  const ranges = JSON.parse(m.comment.slice(at + functionMarker.length));
+  m.comment = m.comment.slice(0, at).trimEnd();
+  const selector = m.signals.find(s => s.name === 'FunctionCode');
+  const length = m.signals.find(s => s.name === 'PayloadLength');
+  const payload = m.signals.filter(s => s !== selector && s !== length);
+  m.signals = [selector, length];
+  m.functions = ranges.map(([code, end]) => ({ code, end, name: selector.values[code], fields: [] }));
+  for (const s of payload) {
+    const fn = m.functions.find(f => s.mux === 'm' + f.code);
+    check(fn && s.bits === 8 && s.little && s.start % 8 === 0, 'Invalid function byte');
+    fn.fields.push({
+      index: s.start / 8 - headerSize(m), name: s.name.replace(/^F\d+_/, ''), comment: s.comment,
+      labels: Object.entries(s.values).map(([v, label]) => ({ value: +v, label })),
+    });
+  }
+}
+
+function validateFunctions(m) {
+  check(!m.tlv && m.signals.length === 2 && m.functions.length, 'Define a function and its header');
+  const [code, length] = m.signals;
+  check(code && length && [8, 16].includes(code.bits) && [8, 16].includes(length.bits) &&
+    code.mux === 'M' && code.little === length.little && code.start === (code.little ? 0 : 7) &&
+    length.start === code.start + code.bits, 'Invalid function header');
+  check(headerSize(m) <= m.size, 'Header is longer than the message');
+  const ranges = [];
+  for (const fn of m.functions) {
+    const last = fn.end ?? fn.code;
+    check(Number.isInteger(fn.code) && fn.code >= 0 && Number.isInteger(last) && last >= fn.code &&
+      last < 2 ** code.bits, 'Enter a valid function code or range within the header width');
+    check(!ranges.some(([a, b]) => fn.code <= b && last >= a), 'Function codes must not overlap');
+    ranges.push([fn.code, last]);
+    check(fn.name?.trim(), 'Name each function');
+    const names = new Set(), indices = new Set();
+    for (const f of fn.fields) {
+      check(Number.isInteger(f.index) && f.index >= 0 && f.index + headerSize(m) < m.size &&
+        !indices.has(f.index), 'Payload byte outside message or assigned twice');
+      indices.add(f.index);
+      check(identifier.test(f.name) && !names.has(f.name), 'Use a unique signal name per function with letters, digits and _');
+      names.add(f.name);
+      const used = new Set();
+      for (const l of f.labels) {
+        check(Number.isInteger(l.value) && l.value >= 0 && l.value <= 255 && !used.has(l.value) &&
+          l.label.trim(), 'Each byte needs unique values from 0 to 255 with nonempty labels');
+        used.add(l.value);
+      }
+    }
+  }
+}
+
+function decodeFunction(m, data, result) {
+  const [code, length] = m.signals.map(s => rawValue(s, data));
+  if (code === null || length === null) return [...result, 'Truncated header'].join(' · ');
+  const fn = findFunction(m, code);
+  const start = headerSize(m);
+  const bytes = data.subarray(start, start + Number(length));
+  result.push('FunctionCode=0x' + hex(code).padStart(m.signals[0].bits / 4, '0') + ' (' + (fn?.name ?? 'Unknown') + ')',
+    'Length=' + length);
+  for (const [i, value] of bytes.entries()) {
+    const f = fn?.fields.find(field => field.index === i);
+    const label = f?.labels.find(l => l.value === value)?.label;
+    result.push((f?.name || 'Byte ' + (start + i + 1)) + '=' + (label ? label + ' [' + value + ']' : value) +
+      (f?.comment ? ' (' + f.comment + ')' : ''));
+  }
+  if (bytes.length < length) result.push('Truncated payload (' + bytes.length + '/' + length + ')');
+  return result.join(' · ');
+}
+
+export function validate(messages) {
+  const ids = new Set(), names = new Set();
+  for (const m of messages) {
+    check(Number.isInteger(m.id) && m.id >= 0 && m.id <= (m.ext ? 0x1fffffff : 0x7ff), 'Invalid CAN ID. Select extended for IDs above 7FF');
+    check(!ids.has(key(m)) && !names.has(m.name), 'Message IDs and names must be unique');
+    ids.add(key(m));
+    names.add(m.name);
+    check(identifier.test(m.name), 'Message names start with a letter or _ and use letters, digits and _');
+    check(Number.isInteger(m.size) && m.size >= 0 && m.size <= 64, 'Message size must be 0–64 bytes');
+    if (m.functions) validateFunctions(m);
+    if (m.tlv) {
+      check(Number.isInteger(m.tlv.start) && m.tlv.start >= 0 && m.tlv.start < m.size, 'TLV start byte must be inside the message');
+      checkTags(m.tlv.tags, 1);
+    }
+    const signals = new Set(), used = new Map();
+    const switches = m.signals.filter(s => s.mux === 'M');
+    check(switches.length <= 1, 'Multiple multiplexers are unsupported');
+    for (const s of m.signals) {
+      const prefix = m.name + ' / ' + s.name + ': ';
+      check(identifier.test(s.name) && !signals.has(s.name), prefix + 'Use a unique identifier with letters, digits and _');
+      signals.add(s.name);
+      check(Number.isInteger(s.start) && s.start >= 0 && Number.isInteger(s.bits) && s.bits > 0 && s.bits <= 64, prefix + 'Invalid bit range');
+      check(Number.isFinite(s.factor) && s.factor !== 0 && Number.isFinite(s.offset), prefix + 'Use a nonzero factor and a valid offset');
+      check(!s.mux || s.mux === 'M' || (switches.length && /^m\d+$/.test(s.mux)), prefix + 'Use M for a selector and m0, m1, … for its cases');
+      check(!s.ranges || switches.length, prefix + 'Missing multiplexer');
+      check(!s.float || [32, 64].includes(s.bits), prefix + 'Float requires 32 or 64 bits');
+      for (const bit of positions(s)) {
+        check(bit < (m.tlv?.start ?? m.size) * 8, prefix + 'Field extends past the fixed payload');
+        const prior = used.get(bit) ?? [];
+        for (const [low, high] of cases(s)) {
+          check(!prior.some(([a, b]) => low <= b && high >= a), prefix + 'Overlap at bit ' + bit);
+          prior.push([low, high]);
+        }
+        used.set(bit, prior);
+      }
+    }
+  }
+}
+
+export function readDbc(text) {
+  const messages = [], byId = new Map(), extras = [];
+  let m;
+  for (const [index, raw] of text.replace(/\r/g, '').split('\n').entries()) {
+    const line = raw.trim().replace(/^CM_\s+(SG_|BO_)\s+/, 'CM_ $1 ');
+    const fail = () => { throw new Error('Unsupported or invalid DBC record at line ' + (index + 1)); };
+    if (/^BO_\s/.test(line)) {
+      const match = line.match(/^BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s+(\w+)/);
+      if (!match) fail();
+      const [, number, name, size, sender] = match;
+      const n = Number(number);
+      if (n === 3221225472 && name === 'VECTOR__INDEPENDENT_SIG_MSG') { m = null; continue; }
+      const ext = n >= 0x80000000;
+      m = { id: ext ? n - 0x80000000 : n, ext, name, size: +size, sender, signals: [] };
+      messages.push(m);
+      byId.set(n, m);
+    } else if (/^SG_\s/.test(line) && m) {
+      const match = line.match(/^SG_\s+(\w+)\s*(M|m\d+)?\s*:\s*(\d+)\s*\|\s*(\d+)\s*@([01])([+-])\s*\(([^,]+),([^)]+)\)\s*\[([^\]]*)\]\s*("(?:[^"\\]|\\.)*")\s*(.*)$/);
+      if (!match) fail();
+      const [, name, mux, start, bits, order, sign, factor, offset, range, unit, receivers] = match;
+      m.signals.push({ name, mux: mux || '', start: +start, bits: +bits, little: order === '1', signed: sign === '-',
+        factor: +factor, offset: +offset, range, unit: unquote(unit), receivers, comment: '', values: {} });
+    } else if (/^BA_\s+"VFrameFormat"\s+BO_/.test(line)) {
+      const match = line.match(/BO_\s+(\d+)\s+(14|15)\s*;/);
+      if (match && byId.has(+match[1])) byId.get(+match[1]).fd = true;
+    } else if (/^SG_MUL_VAL_\s/.test(line)) {
+      const range = line.match(/^SG_MUL_VAL_\s+(\d+)\s+(\w+)\s+(\w+)\s+(.+);/);
+      if (!range) fail();
+      const msg = byId.get(+range[1]);
+      const signal = msg?.signals.find(s => s.name === range[2]);
+      if (!signal || !msg.signals.some(s => s.mux === 'M' && s.name === range[3])) fail();
+      signal.ranges = range[4].split(',').map(pair => {
+        const bounds = pair.trim().match(/^(\d+)\s*-\s*(\d+)$/);
+        if (!bounds || +bounds[1] > +bounds[2]) fail();
+        return [+bounds[1], +bounds[2]];
+      });
+    } else if (/^(CM_ (SG_|BO_)|VAL_|SIG_VALTYPE_)\s/.test(line)) extras.push(line);
+  }
+  check(messages.length, 'No CAN messages found in this DBC');
+  for (const line of extras) {
+    const record = line.match(/^(CM_ SG_|CM_ BO_|VAL_|SIG_VALTYPE_)\s+(\d+)\s+(.+)/);
+    if (!record) continue;
+    const [, kind, id, body] = record;
+    const msg = byId.get(+id);
+    if (!msg) continue;
+    if (kind === 'CM_ BO_') {
+      const comment = body.match(/^(".*")\s*;$/);
+      if (!comment) continue;
+      msg.comment = unquote(comment[1]);
+      const at = msg.comment.lastIndexOf(marker);
+      if (at >= 0) {
+        msg.tlv = JSON.parse(decodeURIComponent(msg.comment.slice(at + marker.length)));
+        msg.comment = msg.comment.slice(0, at).trimEnd();
+      }
+      continue;
+    }
+    const parts = body.match(/^(\w+)\s*([:\s].*)/);
+    const s = parts && msg.signals.find(s => s.name === parts[1]);
+    if (!s) continue;
+    const value = parts[2].trim();
+    if (kind === 'VAL_') {
+      for (const pair of value.matchAll(/(-?\d+)\s+("(?:[^"\\]|\\.)*")/g)) s.values[pair[1]] = unquote(pair[2]);
+    } else if (kind === 'CM_ SG_') {
+      const comment = value.match(/^(".*")\s*;$/);
+      if (comment) s.comment = unquote(comment[1]);
+    } else s.float = /^:\s*[12]/.test(value);
+  }
+  for (const msg of messages) restoreFunctions(msg);
+  validate(messages);
+  return messages;
+}
+
+export function writeDbc(messages) {
+  validate(messages);
+  const nodes = new Set(), comments = [], values = [], floats = [], multiplex = [], definitions = [];
+  for (const m of messages) {
+    const id = key(m);
+    const sender = m.sender || 'Vector__XXX';
+    nodes.add(sender);
+    definitions.push('', `BO_ ${id} ${m.name}: ${m.size} ${sender}`);
+    const layout = m.functions && functionMarker + JSON.stringify(m.functions.map(f => [f.code, f.end ?? null]));
+    const note = [m.comment, layout, m.tlv && marker + encodeURIComponent(JSON.stringify(m.tlv))].filter(Boolean).join(' ');
+    if (note) comments.push(`CM_ BO_ ${id} ${quoted(note)};`);
+    for (const s of m.functions ? functionSignals(m) : m.signals) {
+      const receivers = s.receivers || 'Vector__XXX';
+      receivers.split(/\s*,\s*/).forEach(n => nodes.add(n));
+      const format = `${s.start}|${s.bits}@${+s.little}${s.signed ? '-' : '+'}`;
+      definitions.push(` SG_ ${s.name}${s.mux ? ' ' + s.mux : ''} : ${format} (${s.factor},${s.offset}) [${s.range || '0|0'}] ${quoted(s.unit)} ${receivers}`);
+      const ref = id + ' ' + s.name;
+      if (s.comment) comments.push(`CM_ SG_ ${ref} ${quoted(s.comment)};`);
+      const pairs = Object.entries(s.values).map(([v, label]) => v + ' ' + quoted(label));
+      if (pairs.length) values.push(`VAL_ ${ref} ${pairs.join(' ')};`);
+      if (s.ranges) {
+        const selector = m.signals.find(other => other.mux === 'M');
+        multiplex.push(`SG_MUL_VAL_ ${ref} ${selector.name} ${s.ranges.map(r => r.join('-')).join(', ')};`);
+      }
+      if (s.float) floats.push(`SIG_VALTYPE_ ${ref} : ${s.bits === 32 ? 1 : 2};`);
+    }
+  }
+  nodes.delete('Vector__XXX');
+  const attrs = [];
+  if (messages.some(m => m.size > 8 || m.fd)) {
+    attrs.push('BA_DEF_ BO_ "VFrameFormat" ENUM "StandardCAN","ExtendedCAN","reserved","J1939PG",' +
+      '"reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","StandardCAN_FD","ExtendedCAN_FD";',
+      'BA_DEF_ "BusType" STRING ;', 'BA_DEF_DEF_ "VFrameFormat" "StandardCAN";', 'BA_DEF_DEF_ "BusType" "";', 'BA_ "BusType" "CAN FD";');
+    for (const m of messages) attrs.push(`BA_ "VFrameFormat" BO_ ${key(m)} ${(m.size > 8 || m.fd ? 14 : 0) + +m.ext};`);
+  }
+  return ['VERSION ""', '', 'NS_ :', '', 'BS_:', '', 'BU_: ' + [...nodes].join(' '),
+    ...definitions, '', ...comments, ...attrs, ...values, ...floats, ...multiplex, ''].join('\r\n');
+}
+
+function rawValue(s, data) {
+  let n = 0n;
+  const bits = positions(s);
+  if (s.little) bits.reverse();
+  for (const bit of bits) {
+    if (bit >= data.length * 8) return null;
+    n = (n << 1n) | BigInt((data[bit >> 3] >> (bit & 7)) & 1);
+  }
+  if (s.float) {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setBigUint64(0, n);
+    return s.bits === 32 ? view.getFloat32(4) : view.getFloat64(0);
+  }
+  return s.signed ? BigInt.asIntN(s.bits, n) : n;
+}
+
+function decodeTags(data, tags) {
+  const result = [];
+  for (let i = 0; i < data.length;) {
+    const type = data[i++], len = data[i++];
+    const tag = tags.find(t => t.type === type);
+    const name = tag?.name || '0x' + hex(type).padStart(2, '0');
+    if (len === undefined || i + len > data.length) { result.push(name + ': truncated'); break; }
+    const bytes = data.subarray(i, i + len);
+    i += len;
+    let value;
+    if (tag?.kind === 'group') value = '{' + decodeTags(bytes, tag.children) + '}';
+    else if (tag?.kind === 'text') value = new TextDecoder().decode(bytes);
+    else if (len && ['unsigned', 'signed'].includes(tag?.kind)) {
+      let n = 0n;
+      for (const b of bytes) n = (n << 8n) | BigInt(b);
+      value = tag.kind === 'signed' ? BigInt.asIntN(len * 8, n) : n;
+    } else value = Array.from(bytes, b => hex(b).padStart(2, '0')).join(' ');
+    result.push(name + '=' + value);
+  }
+  return result.join(' · ');
+}
+
+export function decode(m, data) {
+  const result = [m.name];
+  if (m.comment) result.push(m.comment);
+  if (m.functions) return decodeFunction(m, data, result);
+  const selector = m.signals.find(s => s.mux === 'M');
+  const mode = selector && rawValue(selector, data);
+  for (const s of m.signals) {
+    if (s.ranges) {
+      if (mode === null || !s.ranges.some(([a, b]) => mode >= a && mode <= b)) continue;
+    } else if (s.mux && s.mux !== 'M' && s.mux !== 'm' + mode) continue;
+    const raw = rawValue(s, data);
+    let value = 'truncated';
+    if (raw !== null) {
+      const scaled = s.factor === 1 && s.offset === 0 ? raw : Number((Number(raw) * s.factor + s.offset).toPrecision(14));
+      value = s.values[raw] ?? String(scaled) + (s.unit ? ' ' + s.unit : '');
+    }
+    result.push(s.name + '=' + value + (s.comment ? ' (' + s.comment + ')' : ''));
+  }
+  if (m.tlv) result.push(decodeTags(data.subarray(m.tlv.start), m.tlv.tags));
+  return result.join(' · ');
+}
+
+export async function readDbcFile(file) {
+  const bytes = await file.arrayBuffer();
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { text = new TextDecoder('windows-1252').decode(bytes); }
+  return readDbc(text);
+}

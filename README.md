@@ -17,6 +17,74 @@ firmware (USB ID `1209:ca01`).
 - **Plug and play:** after you allow the adapter once, the page connects by itself whenever it is plugged in and
   restarts the channels that were running. Settings and presets are kept in the browser.
 
+## Decode and edit DBC files
+
+Use **Try example** to open the bundled demo.dbc and demo.asc without an adapter. Look for ID 555
+(temperature, state and charge), 556 (CAN FD) and 557 (function codes). **Open .dbc** applies a database to both live
+and imported frames on all channels. The decoder matches the CAN ID and extended flag. The extra
+line under each frame is display-only. ASC and candump downloads retain the raw data.
+
+Choose **DBC editor** or click a data frame to open the editor in another tab. The selected
+frame supplies the message ID and sample bytes. You can also open [editor.html](editor.html)
+directly to explore the example without connecting an adapter. **New** starts an empty database
+with one editable message. Search by name or hexadecimal ID in the sidebar.
+
+**Use in analyzer** applies the edited database to the originating analyzer tab. When started
+independently, the editor opens an analyzer tab for you. The recording continues while you edit.
+Use **Save .dbc** separately to keep a local file.
+
+### Fixed signals
+
+Choose **Edit message** to enter a hexadecimal CAN ID and the payload length. Click a byte or choose **Define all free bytes**.
+Give each signal a unique identifier and use **Description** for free text. For multi-byte fields set
+the bit width before adding adjacent fields. The physical value is raw × factor + offset. Expand the
+signal for signed integers, IEEE floats, byte order, value labels (e.g. `0=Idle, 1=Running`) and a
+multiplexer (`M` on the selector and `m0`, `m1`, etc. on its cases). Intel starts at the least
+significant bit, Motorola at the most significant bit. Byte 0 contains bits 0 through 7.
+
+### Function-specific payloads
+
+Choose **Function codes** on a new message or click a 557 frame in the demo.
+This view numbers bytes from 1. By default bytes 1–2 hold the function code and bytes 3–4 hold
+the payload length in bytes, both big endian. Expand **Header settings** to change the widths and byte order.
+Enter a hexadecimal code and optionally an inclusive end code. Use **+ Function** to add another
+layout for the same CAN ID. Choose **+ Define** on any payload byte and **+ Value** for each
+decimal value and its meaning. Each function has its own set of fields and labels.
+
+For example, `00 01 00 02 02 01 FF FF` selects Pairing, with PairingStatus 2 (Pairing pending)
+and Connection 1 (Online). The final two bytes are padding. For codes 0010–001F the same two
+bytes instead carry PowerMode and BatteryPercent. Unknown codes show their numeric payload.
+
+DBC export uses a multiplexor, multiplexed signals, value tables and SG_MUL_VAL_ for ranges.
+A CANhans message comment identifies the editor layout. Other tools may show all defined
+signals even when the payload length is shorter. Length-based padding suppression is local.
+
+### File compatibility
+
+Legacy CANhans TLV rules remain readable and are preserved as reserved bytes in the fixed layout.
+
+Use **Save .dbc** to download a copy. Edits live in the current tab. The editor supports one selector
+per message, fixed fields of 1–64 bits, and messages up to 64 bytes. It exports a new database from
+supported fields. Keep the original for vendor attributes, environment variables, multiline comments,
+network metadata and other unsupported records. Input supports UTF-8 and Windows-1252. Output is UTF-8.
+
+Run the decoder tests with `node tools/dbc.test.mjs`.
+
+## Vector ASC logs
+
+Use **Open .asc** to inspect a file locally without a USB adapter. The live buffer keeps running separately.
+**Back to live** returns to the latest 5,000 live frames. Imported files are held in memory and displayed
+in pages of 1,500 frames. **Save .asc** and **Save .log** export all frames matching the current filters
+across all pages. The candump format omits errors.
+
+ASC supports one trigger block, classic CAN and CAN FD, 11/29-bit IDs, Rx/Tx, remote requests, BRS and ESI.
+Input may use hex or decimal values and absolute or relative timestamps. Output uses hex and absolute
+timestamps in seconds from measurement start. Dates use local time. If the date cannot be read, the file
+modification time is used. Errors become generic ErrorFrame events. Status events, symbolic names, detailed
+bus timing and non-CAN traffic are omitted. Opening a file never transmits frames.
+
+Run the format tests with `node --test tools/asc.test.mjs` (Node 22.7+).
+
 ## Browsers
 
 Chrome, Edge, Brave, Opera (Chromium-based) on Windows, macOS, ChromeOS and Android. Firefox and Safari have no
@@ -60,6 +128,9 @@ Then open `http://localhost:8000`.
 | File | |
 |---|---|
 | `gs_usb.js` | gs_usb host protocol over WebUSB: vendor requests to the interface (wValue = channel), 12-byte host frame header, echo IDs for TX confirmation, bit timing like Linux `can_calc_bittiming` |
+| `dbc.js`, `decoder.js` | DBC codec and analyzer integration |
+| `editor.html`, `editor.css`, `editor.js` | Standalone DBC editor |
+| `asc.js` | Vector ASC reader and writer |
 | `app.js`, `index.html`, `style.css` | the page; no build step, no dependencies |
 | `tools/webusb_selftest.mjs` | runs `gs_usb.js` against a real adapter through node-usb's WebUSB implementation |
 | `.github/workflows/pages.yml` | publishes the page on every push to `main` |

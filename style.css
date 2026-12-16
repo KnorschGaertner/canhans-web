@@ -124,3 +124,10 @@ input:disabled, select:disabled { opacity: 0.6; }
 .dump-body .empty { color: #7b8088; white-space: normal; }
 
 footer { padding: 6px 24px 24px; max-width: 1400px; margin: 0 auto; }
+
+#database .check { padding: 0; }
+#dbc-error:not(:empty) { margin-top: 10px; color: var(--accent); }
+.dump-body .decoded { color: #94dfc0; margin: 1px 0 5px 16px; padding-left: 10px; border-left: 2px solid #37775e; white-space: normal; overflow-wrap: anywhere; max-width: min(1120px, 75vw); }
+.dump-body .inspectable:hover { background: #ffffff0d; }
+#database { scroll-margin-top: 85px; }
+.dump-body .inspectable { cursor: pointer; }
