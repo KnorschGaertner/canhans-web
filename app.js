@@ -260,6 +260,7 @@ function onFrame(f) {
     if (m) setBadge(f.channel, m[1], c?.[1], c?.[2]);
   }
   if (f.overflow) notice(`CAN${f.channel + 1}: the adapter dropped frames (RX overflow).`);
+  track(f);
   lines.push(f);
   if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
   if (!paused && !imported) {
@@ -356,6 +357,7 @@ function showFilePage() {
 
 function setFile(file) {
   imported = file;
+  if (file) trackAll(file.frames);
   $('#asc-view').hidden = !file;
   $('#dump-pause').hidden = $('#dump-clear').hidden = !!file;
   setDumpChannels(file ? [...new Set(file.frames.map(f => f.channel))].sort((a, b) => a - b) : chUi.map((_, ch) => ch));
@@ -591,7 +593,8 @@ $('#asc-close').addEventListener('click', () => setFile(null));
 $('#dump-filter').addEventListener('input', rerender);
 
 // ---------- start ----------
-const { interpret, editFrame } = setupDecoder({
+const { interpret, editFrame, track, trackAll } = setupDecoder({
+  history: () => ({ recent: lines, file: imported?.frames ?? [] }),
   refresh: () => imported ? showFilePage() : rerender(),
   example: text => {
     const log = readAsc(text);

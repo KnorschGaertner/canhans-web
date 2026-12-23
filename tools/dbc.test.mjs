@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { functionHeader, readDbc, writeDbc, decode, key, validate } from '../dbc.js';
+import { functionHeader, isSegmented, matchFunctions, readDbc, writeDbc, decode, key, validate } from '../dbc.js';
 import { readAsc } from '../asc.js';
 
 const fixture = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
@@ -109,4 +109,118 @@ test('header widths, little endian, conflicting codes and byte values', () => {
   m.functions[0].end = null;
   m.functions[0].fields[0].labels.push({ value: 1, label: 'Duplicate' });
   assert.throws(() => validate([m]), /unique values/);
+});
+
+// Each level is one function with a 1-byte code and length. The innermost has one field.
+function nestedMessage(depth, size = 64) {
+  let layout;
+  for (let i = depth; i > 0; i--) {
+    layout = { signals: functionHeader(1, 1), functions: [{ code: i, end: null, name: 'Level ' + i,
+      fields: layout ? [] : [{ index: 0, name: 'Leaf', comment: 'End', labels: [{ value: 7, label: 'Seven' }] }],
+      ...(layout && { nested: layout }) }] };
+  }
+  return { id: 0x100, ext: false, name: 'Deep', size, comment: 'Note', ...layout };
+}
+const gateway = () => demo().find(m => m.id === 0x558);
+
+test('nested functions decode at every level and match the recorded frame', () => {
+  const frame = readAsc(fixture('demo.asc')).frames.find(f => f.id === 0x558);
+  for (const m of [gateway(), readDbc(writeDbc([gateway()]))[0]]) {
+    assert.equal(decode(m, frame.data), 'Gateway · FunctionCode=0x0001 (Forward) · Length=5 · ' +
+      'Payload={FunctionCode=0x10 (Sensor) · Length=3 · Payload={FunctionCode=0x02 (Door) · Length=1 · DoorState=Open [1]}}');
+    assert.deepEqual(matchFunctions(m, frame.data).map(f => f.name), ['Forward', 'Sensor', 'Door']);
+    assert.match(decode(m, data(0, 2, 0, 1, 9)), /Heartbeat\) · Length=1 · Uptime=9$/);
+  }
+});
+
+test('nesting is limited only by the message length and survives export', () => {
+  const m = nestedMessage(31);
+  const [copy] = readDbc(writeDbc([m]));
+  assert.deepEqual(copy.functions, readDbc(writeDbc([copy]))[0].functions);
+  assert.equal(copy.comment, 'Note');
+  const bytes = Array.from({ length: 31 }, (_, i) => [i + 1, 61 - 2 * i]).flat();
+  const result = decode(copy, data(...bytes, 7));
+  assert.equal(matchFunctions(copy, data(...bytes, 7)).length, 31);
+  assert.ok(result.includes('Leaf=Seven [7] (End)' + '}'.repeat(30)));
+  assert.doesNotThrow(() => validate([nestedMessage(31, 63)]));
+  assert.throws(() => validate([nestedMessage(31, 62)]), /Payload byte outside/);
+  assert.throws(() => validate([nestedMessage(33)]), /longer than the remaining payload/);
+});
+
+test('each level has its own header, ranges and names', () => {
+  const m = nestedMessage(2, 16);
+  const inner = m.functions[0].nested;
+  inner.signals = functionHeader(2, 1, true);
+  const leaf = name => [{ index: 0, name, comment: '', labels: [] }];
+  inner.functions = [{ code: 0x102, end: 0x104, name: 'Range', fields: leaf('Leaf') },
+    { code: 1, end: null, name: 'Empty', fields: [] }];
+  m.functions.push({ code: 9, end: null, name: 'Flat', fields: leaf('Leaf') });
+  const [copy] = readDbc(writeDbc([m]));
+  assert.match(decode(copy, data(1, 4, 3, 1, 1, 42)), /FunctionCode=0x0103 \(Range\) · Length=1 · Leaf=42}/);
+  assert.match(decode(copy, data(1, 3, 1, 0, 0)), /\(Empty\) · Length=0}$/);
+  assert.match(decode(copy, data(9, 1, 5)), /\(Flat\) · Length=1 · Leaf=5$/);
+  inner.functions[1].code = 0x103;
+  assert.throws(() => validate([m]), /Level 1 › Function codes must not overlap/);
+});
+
+test('nested payloads respect the enclosing length', () => {
+  const m = nestedMessage(2, 16);
+  // The frame continues, but the outer payload ends before the inner one does.
+  assert.match(decode(m, data(1, 3, 2, 4, 7, 8, 8, 8)), /Leaf=Seven \[7\] \(End\) · Truncated payload \(1\/4\)}$/);
+  assert.match(decode(m, data(1, 1, 2, 1, 7)), /Payload={Truncated header}$/);
+  assert.match(decode(m, data(1, 0, 2, 1, 7)), /Length=0$/);
+  assert.match(decode(m, data(1, 5, 2, 1, 7, 50, 51)), /} · Byte 6=50 · Byte 7=51$/);
+  assert.match(decode(m, data(1, 4, 99, 2, 5, 6)), /0x63 \(Unknown\) · Length=2 · Byte 5=5 · Byte 6=6}$/);
+  assert.match(decode(m, data(1, 5, 2, 1, 7)), /\(End\)} · Truncated payload \(3\/5\)$/);
+});
+
+test('nested export is extended multiplexing and flat layouts keep their format', () => {
+  const text = writeDbc([gateway()]);
+  assert.match(text, /SG_ F1_FunctionCode m1M : 39\|8@0\+/);
+  assert.match(text, /SG_ F1_F16_F2_DoorState m2 : 64\|8@1\+/);
+  assert.match(text, /SG_MUL_VAL_ 1368 F1_F16_FunctionCode F1_FunctionCode 16-16;/);
+  assert.match(text, /CANhans_Functions_v2:/);
+  assert.match(writeDbc(demo().filter(m => m.id === 0x557)), /CANhans_Functions_v1:\[\[1,null\],\[16,31\]\]"/);
+  assert.throws(() => readDbc(text.replace(/^CM_ BO_.*$/m, '')), /Nested multiplexers|Multiple multiplexers/);
+  const both = gateway();
+  both.functions[0].fields.push({ index: 0, name: 'X', comment: '', labels: [] });
+  assert.throws(() => validate([both]), /either byte fields or nested/);
+});
+
+test('code and length take 1 to 4 bytes in either order', () => {
+  for (const little of [false, true]) {
+    for (let c = 1; c <= 4; c++) for (let l = 1; l <= 4; l++) {
+      const m = nestedMessage(1);
+      m.signals = functionHeader(c, l, little);
+      m.functions[0].code = 256 ** c - 2;
+      m.functions[0].end = 256 ** c - 1;
+      const order = bytes => little ? bytes : bytes.toReversed();
+      const bytes = [...order([254, ...Array(c - 1).fill(255)]), ...order([1, ...Array(l - 1).fill(0)]), 7];
+      assert.match(decode(readDbc(writeDbc([m]))[0], data(...bytes)), /Length=1 · Leaf=Seven/);
+    }
+  }
+  const m = nestedMessage(1, 400);
+  m.functions[0].fields[0].index = 254;
+  assert.doesNotThrow(() => validate([m]));
+  m.functions[0].fields[0].index = 255;
+  assert.throws(() => validate([m]), /length field cannot count up to Leaf/);
+});
+
+test('long messages keep their size and stay free of transport details', () => {
+  const m = nestedMessage(2, 4095);
+  for (const layout of [m, m.functions[0].nested]) layout.signals = functionHeader(1, 2);
+  m.functions[0].nested.functions[0].fields[0].index = 4000;
+  const [copy] = readDbc(writeDbc([m]));
+  assert.equal(copy.size, 4095);
+  assert.equal(copy.comment, 'Note');
+  assert.ok(isSegmented(copy));
+  const bytes = new Uint8Array(4095);
+  bytes.set([1, 15, 252, 2, 15, 249]);
+  bytes[4006] = 7;
+  assert.match(decode(copy, bytes), /Leaf=Seven/);
+  assert.throws(() => validate([{ ...m, size: 4096 }]), /0–4095/);
+  const short = { ...nestedMessage(1, 20), segmented: true };
+  assert.equal(readDbc(writeDbc([short]))[0].segmented, true);
+  assert.doesNotMatch(writeDbc([short]), /VFrameFormat/);
+  assert.equal(readDbc(writeDbc([nestedMessage(1, 20)]))[0].segmented, undefined);
 });

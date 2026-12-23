@@ -20,7 +20,8 @@ firmware (USB ID `1209:ca01`).
 ## Decode and edit DBC files
 
 Use **Try example** to open the bundled demo.dbc and demo.asc without an adapter. Look for ID 555
-(temperature, state and charge), 556 (CAN FD) and 557 (function codes). **Open .dbc** applies a database to both live
+(temperature, state and charge), 556 (CAN FD), 557 (function codes) 558 (nested function codes)
+and 559 (a long message split across frames). **Open .dbc** applies a database to both live
 and imported frames on all channels. The decoder matches the CAN ID and extended flag. The extra
 line under each frame is display-only. ASC and candump downloads retain the raw data.
 
@@ -44,12 +45,16 @@ significant bit, Motorola at the most significant bit. Byte 0 contains bits 0 th
 
 ### Function-specific payloads
 
-Choose **Function codes** on a new message or click a 557 frame in the demo.
-This view numbers bytes from 1. By default bytes 1–2 hold the function code and bytes 3–4 hold
-the payload length in bytes, both big endian. Expand **Header settings** to change the widths and byte order.
-Enter a hexadecimal code and optionally an inclusive end code. Use **+ Function** to add another
-layout for the same CAN ID. Choose **+ Define** on any payload byte and **+ Value** for each
-decimal value and its meaning. Each function has its own set of fields and labels.
+Choose **Function codes** on a new message or click a 557 frame in the demo. The message then opens like a folder in
+the sidebar: it lists its functions, and **+** adds one. Select a function to edit its name, its
+hexadecimal code and optionally a last code for a range.
+
+The frame at the top shows every byte in order, numbered from 1: function code, payload length, then data. Click a
+**+** byte to name it and choose **+ Value** for each decimal value and its meaning. Each function has
+its own bytes and labels. Click a code or length byte to change how many bytes it takes, from 1 to 4 each, and their
+byte order. All functions side by side in one container share these sizes. The default is 2 bytes each, big endian.
+
+Paste a frame under **Try it with real bytes** to jump to its function. If a code is still unknown, **+ Define** adds it.
 
 For example, `00 01 00 02 02 01 FF FF` selects Pairing, with PairingStatus 2 (Pairing pending)
 and Connection 1 (Online). The final two bytes are padding. For codes 0010–001F the same two
@@ -59,16 +64,44 @@ DBC export uses a multiplexor, multiplexed signals, value tables and SG_MUL_VAL_
 A CANhans message comment identifies the editor layout. Other tools may show all defined
 signals even when the payload length is shorter. Length-based padding suppression is local.
 
+### Nested function codes
+
+A payload can hold another function code, length and payload. Use **+** next to a function in the sidebar, or
+choose **More functions** as its payload. The new function appears inside it and can hold functions itself.
+Every container has its own header format, codes and ranges.
+There is no fixed depth limit. Each level only needs room for its header, so a 64-byte message fits up to
+31 levels with 1-byte codes and lengths and at least one byte of data.
+
+A payload has either byte fields or one nested block, which starts at its first byte. The decoder never reads past the
+length of the enclosing level. Bytes left over after a nested block are shown as numbers. Clicking a frame in
+the analyzer opens the innermost function that matches.
+
+Nested layouts are saved as extended multiplexing (`m1M` with SG_MUL_VAL_ for every multiplexed signal).
+Signal names contain the decimal codes of all enclosing functions, e.g. `F1_F16_F2_DoorState`. Deep nesting can exceed the
+32 characters some tools allow. Versions of this editor without nesting cannot open these files.
+Nested multiplexers from other tools are not supported.
+
+### Long messages
+
+A message can be up to 4095 bytes long. The editor shows only its joined data, never the frames that carry it. Messages above
+64 bytes are split across CAN frames with ISO-TP (ISO 15765-2, normal addressing). For shorter ones, such as 20 bytes
+over classic CAN, turn this on under **Edit message → CAN transport**.
+
+The analyzer joins the frames and decodes the message at its last frame. Earlier frames show the progress, and a gap is reported.
+Clicking any of them opens the joined data in the editor. The analyzer does not send long messages or
+flow control frames. DBC files keep the full length. A `CANhans_ISOTP_v1` comment marks the messages that are split.
+
 ### File compatibility
 
 Legacy CANhans TLV rules remain readable and are preserved as reserved bytes in the fixed layout.
 
 Use **Save .dbc** to download a copy. Edits live in the current tab. The editor supports one selector
-per message, fixed fields of 1–64 bits, and messages up to 64 bytes. It exports a new database from
+per message, fixed fields of 1–64 bits, and messages up to 4095 bytes. It exports a new database from
 supported fields. Keep the original for vendor attributes, environment variables, multiline comments,
 network metadata and other unsupported records. Input supports UTF-8 and Windows-1252. Output is UTF-8.
 
-Run the decoder tests with `node tools/dbc.test.mjs`.
+Run the decoder tests with `node tools/dbc.test.mjs` and `node tools/isotp.test.mjs` and the editor tests with `node tools/editor.test.mjs`
+(needs Chromium, or set `CHROME` to another Chromium-based browser).
 
 ## Vector ASC logs
 
@@ -130,6 +163,7 @@ Then open `http://localhost:8000`.
 | `gs_usb.js` | gs_usb host protocol over WebUSB: vendor requests to the interface (wValue = channel), 12-byte host frame header, echo IDs for TX confirmation, bit timing like Linux `can_calc_bittiming` |
 | `dbc.js`, `decoder.js` | DBC codec and analyzer integration |
 | `editor.html`, `editor.css`, `editor.js` | Standalone DBC editor |
+| `isotp.js` | Joins long messages from their CAN frames |
 | `asc.js` | Vector ASC reader and writer |
 | `app.js`, `index.html`, `style.css` | the page; no build step, no dependencies |
 | `tools/webusb_selftest.mjs` | runs `gs_usb.js` against a real adapter through node-usb's WebUSB implementation |
