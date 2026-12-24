@@ -50,9 +50,17 @@ the sidebar: it lists its functions, and **+** adds one. Select a function to ed
 hexadecimal code and optionally a last code for a range.
 
 The frame at the top shows every byte in order, numbered from 1: function code, payload length, then data. Click a
-**+** byte to name it and choose **+ Value** for each decimal value and its meaning. Each function has
-its own bytes and labels. Click a code or length byte to change how many bytes it takes, from 1 to 4 each, and their
-byte order. All functions side by side in one container share these sizes. The default is 2 bytes each, big endian.
+**+** byte to name it. A field can take 1 to 8 bytes: set its **Data type** (uint8 to int64, float32, float64), byte order, factor, offset and unit, for
+example 2 bytes × 0.1 °C. If a type needs more bytes than are free, the
+fields behind it move back and the message grows if necessary. **Add byte** after the last byte makes the message one
+byte longer and updates the payload length. Choose **+ Value** to give single raw values a meaning. Each function has
+its own fields and labels.
+
+The card below the frame shows only the part you select there. Click a code byte for the function's name, code and
+code size, a length byte for the length size, or a data byte for the payload. Code and length take 0 to 4 bytes each,
+2 by default, and share one byte order. All functions side by side in one container use the same sizes. With 0 code
+bytes there is exactly one function, which always applies. With 0 length bytes the payload reaches to the end of the
+data, or of the enclosing payload.
 
 Paste a frame under **Try it with real bytes** to jump to its function. If a code is still unknown, **+ Define** adds it.
 
@@ -79,6 +87,7 @@ the analyzer opens the innermost function that matches.
 Nested layouts are saved as extended multiplexing (`m1M` with SG_MUL_VAL_ for every multiplexed signal).
 Signal names contain the decimal codes of all enclosing functions, e.g. `F1_F16_F2_DoorState`. Deep nesting can exceed the
 32 characters some tools allow. Versions of this editor without nesting cannot open these files.
+Layouts with a 0-byte code or length leave that signal out of the DBC and record its size in the message comment.
 Nested multiplexers from other tools are not supported.
 
 ### Long messages

@@ -10,7 +10,8 @@ export const types = ['hex', 'unsigned', 'signed', 'text', 'group'];
 export const maxDepth = 4;
 const identifier = /^[A-Za-z_]\w*$/;
 const quoted = s => JSON.stringify(s);
-const unquote = s => JSON.parse(s.replace(/\\(?!["\\])/g, '\\\\'));
+// Escaped quotes and backslashes stay, a single backslash from other tools is literal.
+const unquote = s => JSON.parse(s.replace(/\\(["\\])?/g, (all, escaped) => escaped ? all : '\\\\'));
 const marker = 'CANhans_TLV_v1:';
 
 export function positions(s) {
@@ -51,8 +52,11 @@ function cases(s) {
 // identifies this editor layout and records ranges even for empty functions.
 // A function has byte fields or a nested layout { signals, functions } that starts
 // at its first payload byte. Header positions are relative to their own layout.
-// Version 2 marks nested layouts, which export as extended multiplexing.
-const functionMarker = /CANhans_Functions_v[12]:(?!.*CANhans_Functions_v[12]:)/s;
+// Version 2 marks nested layouts, which export as extended multiplexing. Version 3 marks
+// layouts without a code or length. DBC has no empty signals, so it records the header sizes.
+const functionMarker = /CANhans_Functions_v([123]):(?!.*CANhans_Functions_v[123]:)/s;
+// A width of 0 bytes leaves the part out. Without a code the only function always applies,
+// without a length the payload reaches to the end of the enclosing one.
 export function functionHeader(codeBytes = 2, lengthBytes = 2, little = false) {
   const part = (name, offset, width, mux) => ({
     name, start: offset * 8 + (little ? 0 : 7), bits: width * 8, little, mux,
@@ -62,33 +66,49 @@ export function functionHeader(codeBytes = 2, lengthBytes = 2, little = false) {
 }
 
 export const headerSize = layout => (layout.signals[0].bits + layout.signals[1].bits) / 8;
-export const findFunction = (layout, code) => layout.functions.find(fn => code >= fn.code && code <= (fn.end ?? fn.code));
+export const hasCode = layout => layout.signals[0].bits > 0;
+export const hasLength = layout => layout.signals[1].bits > 0;
+export const findFunction = (layout, code) => !hasCode(layout) ? layout.functions[0] : layout.functions.find(fn => code >= fn.code && code <= (fn.end ?? fn.code));
 const hasNesting = m => m.functions.some(fn => fn.nested);
+const hasOmission = layout => !hasCode(layout) || !hasLength(layout) || layout.functions.some(fn => fn.nested && hasOmission(fn.nested));
 
 // The functions selected by a frame, from the outermost level inwards.
 export const matchFunctions = (m, data) => decodeLevels(m, data).map(level => level.fn).filter(Boolean);
+
+// A field takes 1 to 8 whole bytes. Without further properties it is one unsigned byte.
+export const sizeOfField = f => f.size ?? 1;
+function fieldSignal(f, byte) {
+  const size = sizeOfField(f), little = size === 1 || !!f.little;
+  return {
+    name: f.name, start: byte * 8 + (little ? 0 : 7), bits: size * 8, little, signed: !!f.signed, float: !!f.float,
+    factor: f.factor ?? 1, offset: f.offset ?? 0, unit: f.unit ?? '', comment: f.comment,
+    values: Object.fromEntries(f.labels.map(l => [l.value, l.label])),
+  };
+}
+// The raw values that labels can name.
+export function rawRange(f) {
+  const bits = sizeOfField(f) * 8;
+  const [low, high] = f.signed ? [-(2 ** (bits - 1)), 2 ** (bits - 1) - 1] : [0, 2 ** bits - 1];
+  return [Math.max(low, Number.MIN_SAFE_INTEGER), Math.min(high, Number.MAX_SAFE_INTEGER)];
+}
 
 // Names carry the codes of all enclosing functions, so they stay unique per message.
 function functionSignals(layout, nesting = hasNesting(layout), prefix = '', base = 0, inside = { mux: '' }) {
   const values = {};
   const [selector, length] = layout.signals.map(s => ({ ...s, ...inside, name: prefix + s.name, start: base * 8 + s.start }));
   Object.assign(selector, { values, mux: inside.mux + 'M' });
-  const signals = [selector, length];
+  const signals = [selector, length].filter(s => s.bits);
   const payload = base + headerSize(layout);
   for (const fn of layout.functions) {
     values[fn.code] = fn.name;
     const path = prefix + 'F' + fn.code + '_';
     const end = fn.end ?? fn.code;
-    const scope = { mux: 'm' + fn.code, selector: selector.name };
+    const scope = hasCode(layout) ? { mux: 'm' + fn.code, selector: selector.name } : inside;
     // Extended multiplexing needs a range for every signal, not only for real ranges.
-    if (nesting || end !== fn.code) scope.ranges = [[fn.code, end]];
+    if (hasCode(layout) && (nesting || end !== fn.code)) scope.ranges = [[fn.code, end]];
     if (fn.nested) signals.push(...functionSignals(fn.nested, nesting, path, payload, scope));
     for (const field of fn.fields) {
-      signals.push({
-        name: path + field.name, start: (payload + field.index) * 8,
-        bits: 8, little: true, signed: false, factor: 1, offset: 0, ...scope,
-        unit: '', comment: field.comment, values: Object.fromEntries(field.labels.map(l => [l.value, l.label])),
-      });
+      signals.push({ ...fieldSignal(field, payload + field.index), ...scope, name: path + field.name });
     }
   }
   return signals;
@@ -96,6 +116,14 @@ function functionSignals(layout, nesting = hasNesting(layout), prefix = '', base
 
 const functionRows = layout => layout.functions.map(fn =>
   [fn.code, fn.end ?? null, ...(fn.nested ? [functionRows(fn.nested)] : [])]);
+// Without a code there is no value table for the name, so the row carries it.
+const headerRows = layout => [layout.signals[0].bits / 8, layout.signals[1].bits / 8, +layout.signals[0].little,
+  layout.functions.map(fn => [fn.code, hasCode(layout) ? fn.end ?? null : null, fn.nested ? headerRows(fn.nested) : null,
+    ...(hasCode(layout) ? [] : [encodeURIComponent(fn.name)])])];
+function layoutMarker(m) {
+  const version = hasOmission(m) ? 3 : hasNesting(m) ? 2 : 1;
+  return 'CANhans_Functions_v' + version + ':' + JSON.stringify(version === 3 ? headerRows(m) : functionRows(m));
+}
 
 function restoreFunctions(m) {
   const match = m.comment?.match(functionMarker);
@@ -103,8 +131,11 @@ function restoreFunctions(m) {
   const rows = JSON.parse(m.comment.slice(match.index + match[0].length));
   m.comment = m.comment.slice(0, match.index).trimEnd();
   const payload = new Set(m.signals);
-  function restore(rows, prefix, base, mux) {
+  function restore(spec, prefix, base, mux) {
+    const [codeBytes, lengthBytes, little, rows] = match[1] === '3' ? spec : [1, 1, 0, spec];
+    const omitted = functionHeader(codeBytes, lengthBytes, !!little);
     const header = ['FunctionCode', 'PayloadLength'].map((name, i) => {
+      if (!omitted[i].bits) return omitted[i];
       const s = m.signals.find(s => s.name === prefix + name);
       check(s && s.mux === mux + (i ? '' : 'M'), 'Invalid function header');
       payload.delete(s);
@@ -113,16 +144,18 @@ function restoreFunctions(m) {
     });
     const layout = { signals: header };
     const start = base + headerSize(layout);
-    layout.functions = rows.map(([code, end, children]) => {
+    layout.functions = rows.map(([code, end, children, name]) => {
+      const inside = codeBytes ? 'm' + code : mux;
       const path = prefix + 'F' + code + '_';
-      const fn = { code, end, name: header[0].values[code], fields: [] };
-      if (children) fn.nested = restore(children, path, start, 'm' + code);
+      const fn = { code, end, name: codeBytes ? header[0].values[code] : decodeURIComponent(name), fields: [] };
+      if (children) fn.nested = restore(children, path, start, inside);
       else for (const s of payload) {
         if (!s.name.startsWith(path)) continue;
-        check(s.mux === 'm' + code && s.bits === 8 && s.little && s.start % 8 === 0, 'Invalid function byte');
+        check(s.mux === inside && s.bits % 8 === 0 && s.start % 8 === (s.little ? 0 : 7), 'Invalid function byte');
         payload.delete(s);
         fn.fields.push({
-          index: s.start / 8 - start, name: s.name.slice(path.length), comment: s.comment,
+          index: Math.floor(s.start / 8) - start, name: s.name.slice(path.length), comment: s.comment,
+          size: s.bits / 8, little: s.little, signed: s.signed, float: !!s.float, factor: s.factor, offset: s.offset, unit: s.unit,
           labels: Object.entries(s.values).map(([v, label]) => ({ value: +v, label })),
         });
       }
@@ -144,15 +177,16 @@ function validateLayout(m, size, path) {
   const need = (ok, message) => check(ok, path + message);
   need(m.signals.length === 2 && m.functions.length, 'Define a function and its header');
   const [code, length] = m.signals;
-  need(code && length && [8, 16, 24, 32].includes(code.bits) && [8, 16, 24, 32].includes(length.bits) &&
+  need(code && length && [0, 8, 16, 24, 32].includes(code.bits) && [0, 8, 16, 24, 32].includes(length.bits) &&
     code.mux === 'M' && code.little === length.little && code.start === (code.little ? 0 : 7) &&
     length.start === code.start + code.bits, 'Invalid function header');
   need(headerSize(m) <= size, 'Header is longer than the ' + (path ? 'remaining payload' : 'message'));
+  need(hasCode(m) || m.functions.length === 1, 'Without a function code there can be only one function');
   const ranges = [];
   for (const fn of m.functions) {
-    const last = fn.end ?? fn.code;
+    const last = hasCode(m) ? fn.end ?? fn.code : fn.code;
     need(Number.isInteger(fn.code) && fn.code >= 0 && Number.isInteger(last) && last >= fn.code &&
-      last < 2 ** code.bits, 'Enter a valid function code or range within the header width');
+      (!hasCode(m) || last < 2 ** code.bits), 'Enter a valid function code or range within the header width');
     need(!ranges.some(([a, b]) => fn.code <= b && last >= a), 'Function codes must not overlap');
     ranges.push([fn.code, last]);
     need(fn.name?.trim(), 'Name each function');
@@ -163,16 +197,22 @@ function validateLayout(m, size, path) {
     }
     const names = new Set(), indices = new Set();
     for (const f of fn.fields) {
-      need(Number.isInteger(f.index) && f.index >= 0 && f.index + headerSize(m) < size &&
-        !indices.has(f.index), 'Payload byte outside message or assigned twice');
-      indices.add(f.index);
-      need(f.index < 2 ** length.bits - 1, 'The length field cannot count up to ' + f.name + '. Choose a larger length size');
+      const bytes = sizeOfField(f), end = f.index + bytes;
+      need(Number.isInteger(bytes) && bytes >= 1 && bytes <= 8, 'A field takes 1 to 8 bytes');
+      need(Number.isInteger(f.index) && f.index >= 0 && end + headerSize(m) <= size, 'Payload byte outside message or assigned twice');
+      for (let i = f.index; i < end; i++) {
+        need(!indices.has(i), 'Payload byte outside message or assigned twice');
+        indices.add(i);
+      }
+      need(!f.float || bytes === 4 || bytes === 8, 'Decimal numbers (float) take 4 or 8 bytes');
+      need(Number.isFinite(f.factor ?? 1) && f.factor !== 0 && Number.isFinite(f.offset ?? 0), f.name + ': Use a nonzero factor and a valid offset');
+      need(!hasLength(m) || end < 2 ** length.bits, 'The length field cannot count up to ' + f.name + '. Choose a larger length size');
       need(identifier.test(f.name) && !names.has(f.name), 'Use a unique signal name per function with letters, digits and _');
       names.add(f.name);
-      const used = new Set();
+      const used = new Set(), [low, high] = rawRange(f);
       for (const l of f.labels) {
-        need(Number.isInteger(l.value) && l.value >= 0 && l.value <= 255 && !used.has(l.value) &&
-          l.label.trim(), 'Each byte needs unique values from 0 to 255 with nonempty labels');
+        need(Number.isInteger(l.value) && l.value >= low && l.value <= high && !used.has(l.value) &&
+          l.label.trim(), f.name + ' needs unique values from ' + low + ' to ' + high + ' with nonempty labels');
         used.add(l.value);
       }
     }
@@ -180,43 +220,59 @@ function validateLayout(m, size, path) {
 }
 
 // One entry per function in the frame, from the outermost level inwards. Each payload
-// ends with the enclosing one. bytes holds what is not part of a nested function.
+// ends with the enclosing one. items holds what is not part of a nested function.
 export function decodeLevels(m, data) {
   const levels = [];
   for (let layout = m, offset = 0; layout;) {
-    const [code, length] = layout.signals.map(s => rawValue(s, data));
-    if (code === null || length === null) { levels.push({ truncated: true }); break; }
+    const [code, counted] = layout.signals.map(s => rawValue(s, data));
+    if (code === null || counted === null) { levels.push({ truncated: true }); break; }
     const fn = findFunction(layout, code), start = headerSize(layout);
+    const length = hasLength(layout) ? counted : BigInt(data.length - start);
     const payload = data.subarray(start, start + Number(length));
     offset += start;
     const nested = length ? fn?.nested : undefined;
     let used = 0;
     if (nested) {
       const inner = rawValue(nested.signals[1], payload);
-      used = inner === null ? payload.length : headerSize(nested) + Number(inner);
+      used = inner === null || !hasLength(nested) ? payload.length : headerSize(nested) + Number(inner);
     }
     const named = new Map(fn?.fields.map(f => [f.index, f]));
-    const bytes = Array.from(payload, (value, i) => {
-      const field = named.get(i);
-      return { number: offset + i + 1, value, field, label: field?.labels.find(l => l.value === value)?.label };
-    }).slice(used);
-    levels.push({ layout, fn, code, length, available: payload.length, bytes });
+    const items = [];
+    for (let i = used; i < payload.length;) {
+      const field = named.get(i), number = offset + i + 1;
+      if (field) items.push({ number, field, text: fieldText(field, i, payload) });
+      else items.push({ number, value: payload[i], text: String(payload[i]) });
+      i += field ? sizeOfField(field) : 1;
+    }
+    levels.push({ layout, fn, code, length, available: payload.length, items });
     layout = nested;
     data = payload;
   }
   return levels;
 }
 
+function fieldText(field, index, payload) {
+  const s = fieldSignal(field, index), raw = rawValue(s, payload);
+  if (raw === null) return 'truncated';
+  // Loose equality compares numbers with BigInt by value.
+  const label = field.labels.find(l => l.value == raw)?.label;
+  return label ? label + ' [' + raw + ']' : physical(s, raw);
+}
+function physical(s, raw) {
+  const scaled = s.factor === 1 && s.offset === 0 ? raw : Number((Number(raw) * s.factor + s.offset).toPrecision(14));
+  return String(scaled) + (s.unit ? ' ' + s.unit : '');
+}
+
 function decodeFunction(m, data, result) {
   const text = levels => {
     const [level, ...inner] = levels;
     if (level.truncated) return ['Truncated header'];
-    const parts = ['FunctionCode=0x' + hex(level.code).padStart(level.layout.signals[0].bits / 4, '0') +
-      ' (' + (level.fn?.name ?? 'Unknown') + ')', 'Length=' + level.length];
+    const parts = [!hasCode(level.layout) ? level.fn.name : 'FunctionCode=0x' +
+      hex(level.code).padStart(level.layout.signals[0].bits / 4, '0') + ' (' + (level.fn?.name ?? 'Unknown') + ')'];
+    if (hasLength(level.layout)) parts.push('Length=' + level.length);
     if (inner.length) parts.push('Payload={' + text(inner).join(' · ') + '}');
-    for (const { number, value, field, label } of level.bytes) {
-      parts.push((field?.name || 'Byte ' + number) + '=' + (label ? label + ' [' + value + ']' : value) +
-        (field?.comment ? ' (' + field.comment + ')' : ''));
+    for (const { number, field, text } of level.items) {
+      parts.push((field?.name || 'Byte ' + number) + '=' + text + (field?.comment ? ' (' + field.comment + ')' : ''));
     }
     if (level.available < level.length) parts.push('Truncated payload (' + level.available + '/' + level.length + ')');
     return parts;
@@ -241,7 +297,7 @@ export function validate(messages) {
     const signals = new Set(), used = new Map();
     const switches = m.signals.filter(s => s.mux === 'M');
     check(switches.length <= 1, 'Multiple multiplexers are unsupported');
-    for (const s of m.signals) {
+    for (const s of m.functions ? m.signals.filter(s => s.bits) : m.signals) {
       const prefix = m.name + ' / ' + s.name + ': ';
       check(identifier.test(s.name) && !signals.has(s.name), prefix + 'Use a unique identifier with letters, digits and _');
       signals.add(s.name);
@@ -350,7 +406,7 @@ export function writeDbc(messages) {
     const sender = m.sender || 'Vector__XXX';
     nodes.add(sender);
     definitions.push('', `BO_ ${id} ${m.name}: ${m.size} ${sender}`);
-    const layout = m.functions && 'CANhans_Functions_v' + (hasNesting(m) ? 2 : 1) + ':' + JSON.stringify(functionRows(m));
+    const layout = m.functions && layoutMarker(m);
     const note = [m.comment, isSegmented(m) && segmentedMarker, layout, m.tlv && marker + encodeURIComponent(JSON.stringify(m.tlv))].filter(Boolean).join(' ');
     if (note) comments.push(`CM_ BO_ ${id} ${quoted(note)};`);
     for (const s of m.functions ? functionSignals(m) : m.signals) {
@@ -432,8 +488,7 @@ export function decode(m, data) {
     const raw = rawValue(s, data);
     let value = 'truncated';
     if (raw !== null) {
-      const scaled = s.factor === 1 && s.offset === 0 ? raw : Number((Number(raw) * s.factor + s.offset).toPrecision(14));
-      value = s.values[raw] ?? String(scaled) + (s.unit ? ' ' + s.unit : '');
+      value = s.values[raw] ?? physical(s, raw);
     }
     result.push(s.name + '=' + value + (s.comment ? ' (' + s.comment + ')' : ''));
   }

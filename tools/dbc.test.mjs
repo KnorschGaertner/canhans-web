@@ -206,6 +206,34 @@ test('code and length take 1 to 4 bytes in either order', () => {
   assert.throws(() => validate([m]), /length field cannot count up to Leaf/);
 });
 
+test('code and length can be left out at any level', () => {
+  for (const little of [false, true]) for (const sizes of [[0, 0], [0, 2], [2, 0]]) for (const inner of [[1, 1], [0, 0], [0, 1], [1, 0]]) {
+    const m = nestedMessage(2, 12);
+    const [outer] = m.functions, [leaf] = outer.nested.functions;
+    m.signals = functionHeader(...sizes, little);
+    outer.nested.signals = functionHeader(...inner, little);
+    outer.name = 'Größe "A" › 1: \\ 100%';
+    const header = ([c, l], code, length) => {
+      const part = (n, v) => { const b = [v, 0, 0, 0].slice(0, n); return little ? b : b.reverse(); };
+      return [...part(c, code), ...part(l, length)];
+    };
+    const inside = [...header(inner, leaf.code, 1), 7];
+    const bytes = data(...header(sizes, outer.code, inside.length), ...inside);
+    const text = writeDbc([m]), [copy] = readDbc(text);
+    assert.match(text, /CANhans_Functions_v3:/);
+    assert.equal(text.includes('SG_ FunctionCode'), sizes[0] > 0);
+    assert.equal(text.includes('SG_ PayloadLength'), sizes[1] > 0);
+    assert.equal(writeDbc([copy]), text);
+    assert.deepEqual(matchFunctions(copy, bytes).map(f => f.name), [outer.name, leaf.name]);
+    assert.match(decode(copy, bytes), /Leaf=Seven \[7\] \(End\)}?$/);
+  }
+  const m = nestedMessage(1, 8);
+  m.signals = functionHeader(0, 0);
+  assert.equal(decode(m, data(7, 5)), 'Deep · Note · Level 1 · Leaf=Seven [7] (End) · Byte 2=5');
+  m.functions.push({ ...m.functions[0], code: 99 });
+  assert.throws(() => validate([m]), /only one function/);
+});
+
 test('long messages keep their size and stay free of transport details', () => {
   const m = nestedMessage(2, 4095);
   for (const layout of [m, m.functions[0].nested]) layout.signals = functionHeader(1, 2);
@@ -223,4 +251,35 @@ test('long messages keep their size and stay free of transport details', () => {
   assert.equal(readDbc(writeDbc([short]))[0].segmented, true);
   assert.doesNotMatch(writeDbc([short]), /VFrameFormat/);
   assert.equal(readDbc(writeDbc([nestedMessage(1, 20)]))[0].segmented, undefined);
+});
+
+test('fields take several bytes with sign, order, scaling, float and labels', () => {
+  const m = nestedMessage(1, 64);
+  const f = (index, size, name, rest = {}) => ({ index, size, name, comment: '', labels: [], ...rest });
+  const { fields } = m.functions[0];
+  fields.splice(0, 1,
+    f(0, 2, 'Temp', { signed: true, factor: 0.1, offset: 1, unit: 'degC' }),
+    f(2, 3, 'Count', { little: true, labels: [{ value: 0x030201, label: 'Magic' }] }),
+    f(5, 4, 'Ratio', { float: true }),
+    f(9, 8, 'Serial'),
+    f(17, 2, 'Error', { signed: true, labels: [{ value: -1, label: 'None' }] }));
+  const [copy] = readDbc(writeDbc([m]));
+  const bytes = [0xff, 0x9c, 1, 2, 3, 0x3f, 0xc0, 0, 0, ...Array(8).fill(255), 255, 255];
+  for (const msg of [m, copy]) {
+    assert.match(decode(msg, data(1, 19, ...bytes)), new RegExp('Length=19 · Temp=-9 degC · Count=Magic \\[197121\\] · Ratio=1.5 · ' +
+      'Serial=18446744073709551615 · Error=None \\[-1\\]$'));
+    // The payload ends inside Count. The bytes behind it must not leak in.
+    assert.match(decode(msg, data(1, 3, ...bytes)), /Temp=-9 degC · Count=truncated$/);
+  }
+  assert.equal(writeDbc([copy]), writeDbc([m]));
+  fields[1].index = 1;
+  assert.throws(() => validate([m]), /assigned twice/);
+  fields[1].index = 2;
+  fields[2].size = 3;
+  assert.throws(() => validate([m]), /4 or 8 bytes/);
+  fields[2].size = 4;
+  fields[4].labels[0].value = 40000;
+  assert.throws(() => validate([m]), /unique values from -32768 to 32767/);
+  fields[4] = f(61, 2, 'Outside');
+  assert.throws(() => validate([m]), /outside message/);
 });

@@ -42,8 +42,8 @@ BO_ 1368 Gateway: 16 Vector__XXX
 BO_ 1369 Report: 100 Vector__XXX
  SG_ FunctionCode M : 7|16@0+ (1,0) [0|0] "" Vector__XXX
  SG_ PayloadLength : 23|16@0+ (1,0) [0|0] "" Vector__XXX
- SG_ F1_Temperature m1 : 32|8@1+ (1,0) [0|0] "" Vector__XXX
- SG_ F1_Humidity m1 : 40|8@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_Temperature m1 : 39|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_Humidity m1 : 48|8@1+ (1,0) [0|0] "" Vector__XXX
  SG_ F1_Status m1 : 152|8@1+ (1,0) [0|0] "" Vector__XXX
 
 CM_ SG_ 1365 State "Operating mode";

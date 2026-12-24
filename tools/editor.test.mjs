@@ -51,12 +51,14 @@ const helpers = `
     byId('sample').value = text;
     byId('sample').dispatchEvent(new Event('input', { bubbles: true }));
   };
+  // Clicks the last visible code, length or payload cell, or the one at the given index.
+  window.part = (name, i = -1) => [...document.querySelectorAll('.cell.is-' + name)].at(i).click();
   window.view = () => ({ error: byId('error').textContent, sample: byId('sample').value,
     preview: [...byId('preview').children].map(l => l.textContent),
     selected: document.querySelector('#dbc-messages [aria-pressed=true] strong').textContent,
     tree: [...document.querySelectorAll('.tree strong')].map(s => s.textContent),
     groups: [...document.querySelectorAll('.group-title')].map(g => g.textContent),
-    cells: [...document.querySelectorAll('.cell')].map(c => c.querySelector('code').textContent + ' ' + c.querySelector('span').textContent),
+    cells: [...document.querySelectorAll('.cell:not(.is-new)')].map(c => c.querySelector('code').textContent + ' ' + c.querySelector('span').textContent),
     detail: byId('detail')?.innerText });
 `;
 async function open(page) {
@@ -136,7 +138,7 @@ test('builds four levels with + in the tree and exports them', async () => {
   }
   await run(`document.querySelector('.cell.is-data').click()`);
   assert.equal(await run(`return document.activeElement.id`), 'dbc-byte-name');
-  await run(`type('Byte name', 'Value'); press('+ Value'); type('Meaning', 'Off')`);
+  await run(`type('Name', 'Value'); press('+ Value'); type('Meaning', 'Off')`);
   let view = await run('return view()');
   assert.equal(view.error, '');
   assert.deepEqual(view.tree, ['Outer', 'Middle', 'Inner', 'Leaf']);
@@ -148,7 +150,7 @@ test('builds four levels with + in the tree and exports them', async () => {
     '0x0001 Leaf · 1 byte', 'Value = Off [0]']);
 
   // The header format of an outer container shifts the inner ones and keeps them.
-  await run(`${tree('Outer')}.click(); setSize('inside-code', 1); setSize('inside-length', 1)`);
+  await run(`${tree('Outer')}.click(); part('code'); setSize('inside-code', 1); part('length'); setSize('inside-length', 1)`);
   view = await run('return view()');
   assert.equal(view.error, '');
   assert.match(view.sample, /^00 01 00 0B 01 09 00 01 00 05 00 01 00 01 00/);
@@ -166,10 +168,10 @@ test('builds four levels with + in the tree and exports them', async () => {
 
 test('the payload choice nests in place and removing the last function reverts it', async () => {
   await open('editor.html');
-  await run(`press('+ Add'); type('Length (bytes)', 5); press('Function codes', byId('fields'))`);
+  await run(`press('+ Add'); type('Length (bytes)', 5); press('Function codes', byId('fields')); part('data')`);
   const choice = `[...document.querySelectorAll('.choices button')].at(-1)`;
   assert.equal(await run(`return ${choice}.disabled`), true);
-  await run(`press('Edit message'); type('Length (bytes)', 12)`);
+  await run(`press('Edit message'); type('Length (bytes)', 12); part('data')`);
   assert.equal(await run(`return ${choice}.disabled`), false);
   await run(`${choice}.click()`);
   let view = await run('return view()');
@@ -180,7 +182,7 @@ test('the payload choice nests in place and removing the last function reverts i
   view = await run('return view()');
   assert.deepEqual(view.tree, ['Function_1', 'Function_1', 'Function_2']);
   assert.equal(view.error, '');
-  await run(`press('Remove', byId('detail')); document.querySelector('.contents button').click(); press('Remove', byId('detail'))`);
+  await run(`press('Remove', byId('detail')); document.querySelector('.contents button').click(); part('code'); press('Remove', byId('detail')); part('data')`);
   view = await run('return view()');
   assert.deepEqual(view.tree, ['Function_1']);
   assert.equal(view.error, '');
@@ -205,7 +207,7 @@ test('pasted bytes select their function and unknown codes can be defined', asyn
   // Looking around keeps the pasted bytes while they fit, and invalid input never breaks the page.
   await run(`${tree('Sensor')}.click()`);
   assert.equal((await run('return view()')).sample, '00 01 00 05 10 03 07 01 2A');
-  await run(`${tree('Function_7')}.click(); type('Code (hex)', 'zz')`);
+  await run(`${tree('Function_7')}.click(); part('code'); type('Code (hex)', 'zz')`);
   assert.match((await run('return view()')).error, /Forward › Sensor › Enter a valid function code/);
   await run(`type('Code (hex)', '7'); sampleBytes('0'); sampleBytes('')`);
   assert.equal((await run('return view()')).error, '');
@@ -234,17 +236,174 @@ test('code and length bytes are clickable and resize from 1 to 4 bytes', async (
   // The third length byte belongs to Sensor, so the click opens it.
   let view = await run('return view()');
   assert.equal(view.selected, 'Sensor');
-  assert.equal(await run('return document.activeElement.id'), 'dbc-own-length');
+  assert.equal(await run('return document.activeElement.dataset.at'), '5');
   await run(`setSize('own-length', 3)`);
   assert.equal(await run('return document.activeElement.id'), 'dbc-own-length');
-  await run(`document.querySelector('.cell.is-code').click()`);
-  assert.equal(await run('return document.activeElement.id'), 'dbc-own-code');
+  await run(`part('code', 0)`);
+  assert.equal(await run('return document.activeElement.dataset.at'), '0');
   await run(`setSize('own-code', 4); setSize('own-order', 1)`);
   view = await run('return view()');
   assert.equal(view.selected, 'Forward');
   assert.equal(view.error, '');
   assert.match(view.sample, /^01 00 00 00 08 00 10 00 00 04 01 02/);
   assert.equal(view.cells.filter(c => /Code/.test(c)).length, 5);
+});
+
+test('the card shows only the part selected in the frame', async () => {
+  await open('editor.html');
+  const labels = () => run(`return [...document.querySelectorAll('#dbc-detail label')].map(l => l.firstChild.textContent)`);
+  const pressed = () => run(`return [...document.querySelectorAll('.cell[aria-pressed=true]')].map(c => c.querySelector('small')?.textContent ?? 'payload')`);
+  const contents = () => run(`return !!document.querySelector('.contents, .choices')`);
+  await run(`press('Gateway'); ${tree('Forward')}.click()`);
+  assert.deepEqual([await labels(), await pressed(), await contents()], [[], ['payload'], true]);
+  await run(`part('code', 0)`);
+  assert.deepEqual(await labels(), ['Function name', 'Code (hex)', 'Last code, for a range', 'Function code size', 'Byte order']);
+  assert.deepEqual([await pressed(), await contents()], [['1', '2'], false]);
+  await run(`part('length', 0)`);
+  assert.deepEqual([await labels(), await pressed(), await contents()], [['Length size', 'Byte order'], ['3', '4'], false]);
+  // The dashed cells set the header of the functions inside.
+  await run(`part('code')`);
+  assert.deepEqual([await labels(), await pressed()], [['Function code size'], ['5']]);
+  await run(`part('length')`);
+  assert.deepEqual([await labels(), await pressed()], [['Length size'], ['6']]);
+  await run(`${tree('Door')}.click()`);
+  assert.deepEqual([await labels(), await pressed()], [['Length size'], ['8']]);
+  await run(`part('data')`);
+  assert.deepEqual((await labels()).slice(0, 3), ['Name', 'Description', 'Data type']);
+  assert.equal((await labels()).some(l => /code|Length/i.test(l)), false);
+  assert.equal(await contents(), true);
+  // Only edited fields need a confirmation before functions replace them.
+  await run(`window.confirm = () => false; press('More functions')`);
+  assert.equal((await run('return view()')).selected, 'Door');
+  assert.ok((await run('return view()')).cells.some(c => c.endsWith('DoorState')));
+  await run(`${plus('Sensor')}.click(); part('data', 0); press('More functions')`);
+  assert.match((await run('return view()')).detail, /Functions inside Function_3/);
+});
+
+test('code and length can be set to 0 bytes and back', async () => {
+  await open('editor.html');
+  await run(`press('+ Add'); type('Message name', 'Bare'); type('Length (bytes)', 8); press('Function codes', byId('fields'));
+    type('Function name', 'Keep'); document.querySelector('.cell.is-data').click(); type('Name', 'Value');
+    part('length'); setSize('own-length', 0)`);
+  let view = await run('return view()');
+  assert.equal(view.error, '');
+  assert.equal(await run('return document.activeElement.id'), 'dbc-own-length');
+  assert.deepEqual(view.cells.slice(0, 4), ['00 Code', '01 Code', '– No length', '00 Value']);
+  // Removing the code has to ask before it drops other functions.
+  await run(`${plus('Bare')}.click(); ${tree('Keep')}.click(); part('code'); window.confirm = () => false; setSize('own-code', 0)`);
+  view = await run('return view()');
+  assert.equal(view.tree.length, 2);
+  assert.equal(await run(`return byId('own-code').value`), '2');
+  await run(`window.confirm = () => true; setSize('own-code', 0)`);
+  view = await run('return view()');
+  assert.equal(view.error, '');
+  assert.deepEqual(view.tree, ['Keep']);
+  assert.equal(view.cells.length, 2 + 8);
+  assert.deepEqual(view.cells.slice(0, 3), ['– No code', '– No length', '00 Value']);
+  assert.equal(await run(`return !!byId('code')`), false);
+  assert.equal(await run(`return ${plus('Bare')}.disabled`), true);
+  await run(`sampleBytes('2A 01')`);
+  assert.deepEqual((await run('return view()')).preview, ['Keep · 2 bytes', 'Value = 42', 'Byte 2 = 01']);
+  if (process.env.SHOTS) await writeFile(join(process.env.SHOTS, 'zero.png'), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+  // A function inside gets a code again, and the container can grow.
+  await run(`${plus('Keep')}.click(); type('Function name', 'Inner'); ${plus('Keep')}.click()`);
+  view = await run('return view()');
+  assert.equal(view.error, '');
+  assert.equal(view.tree.length, 3);
+  await run(`${tree('Keep')}.click(); part('code', 0); setSize('own-code', 1)`);
+  view = await run('return view()');
+  assert.equal(view.error, '');
+  assert.equal(await run(`return byId('code').value`), '01');
+  assert.match(view.groups[0], /0x01 Keep/);
+});
+
+test('a field grows over free bytes, scales its value and keeps the next field', async () => {
+  await open('editor.html');
+  await run(`press('+ Add'); type('Length (bytes)', 12); press('Function codes', byId('fields')); part('data'); press('Name all other bytes');
+    document.querySelectorAll('.cell.is-data')[4].click(); type('Name', 'Status');
+    document.querySelector('.cell.is-data').click(); type('Name', 'Temperature')`);
+  // Status keeps its byte, automatic names in between do not block.
+  assert.equal(await run(`return [...byId('field-type').options].some(o => o.disabled)`), false);
+  await run(`setSize('field-type', 'uint16')`);
+  assert.equal(await run('return document.activeElement.id'), 'dbc-field-type');
+  await run(`setSize('field-type', 'int16'); type('Factor', 0.1); type('Unit', '°C'); sampleBytes('00 01 00 05 FF 9C 01 02 03')`);
+  let view = await run('return view()');
+  assert.equal(view.error, '');
+  assert.deepEqual(view.cells.slice(4, 9), ['FF Temperature', '9C Temperature', '01 Byte_7', '02 Byte_8', '03 Status']);
+  assert.deepEqual(view.preview.slice(1), ['Temperature = -10 °C', 'Byte_7 = 1', 'Byte_8 = 2', 'Status = 3']);
+  assert.match(view.detail, /Bytes 5–6/);
+  // The second byte opens the same field.
+  await run(`document.querySelectorAll('.cell.is-data')[4].click(); document.querySelectorAll('.cell.is-data')[1].click()`);
+  assert.equal(await run(`return byId('byte-name').value`), 'Temperature');
+  assert.equal(await run(`return document.querySelectorAll('.cell.is-data[aria-pressed=true]').length`), 2);
+  await run(`setSize('field-type', 'float32'); sampleBytes('00 01 00 05 3F C0 00 00 03'); type('Factor', 1)`);
+  assert.equal((await run('return view()')).preview[1], 'Temperature = 1.5 °C');
+  await run(`setSize('field-type', 'uint8')`);
+  view = await run('return view()');
+  assert.equal(view.error, '');
+  assert.equal(view.cells[5], 'C0 +');
+});
+
+test('add byte extends the message and every length on the way', async () => {
+  await open('editor.html');
+  // Typed bytes keep their values, only the lengths change.
+  await run(`press('Device'); sampleBytes('00 01 00 04 02 01 03 2A'); byId('add-byte').click()`);
+  let view = await run('return view()');
+  assert.equal(view.error, '');
+  assert.equal(view.sample, '00 01 00 05 02 01 03 2A 00');
+  assert.equal(view.cells.at(-1), '00 Byte_9');
+  assert.equal(await run('return document.activeElement.id'), 'dbc-byte-name');
+  assert.match(await run(`return document.querySelector('.message-title').textContent`), /9 bytes/);
+  await run(`type('Name', 'Extra'); byId('add-byte').click()`);
+  view = await run('return view()');
+  assert.equal(view.sample, '00 01 00 06 02 01 03 2A 00 00');
+  assert.deepEqual(view.cells.slice(-2), ['00 Extra', '00 Byte_10']);
+  // Nested functions update the outer lengths too, in generated bytes as well.
+  await run(`press('Gateway'); sampleBytes('00 01 00 05 10 03 02 01 01'); byId('add-byte').click()`);
+  view = await run('return view()');
+  assert.equal(view.error, '');
+  assert.equal(view.selected, 'Door');
+  assert.equal(view.sample, '00 01 00 0D 10 0B 02 09 01 00 00 00 00 00 00 00 00');
+  await run(`byId('generate').click(); byId('add-byte').click()`);
+  assert.match((await run('return view()')).sample, /^00 01 00 0E 10 0C 02 0A /);
+  // A function without any payload can start one, and long messages add on the last page.
+  await run(`press('+ Add'); type('Length (bytes)', 4); press('Function codes', byId('fields')); byId('add-byte').click()`);
+  view = await run('return view()');
+  assert.deepEqual([view.error, view.sample], ['', '00 01 00 01 00']);
+  await run(`press('Edit message'); type('Length (bytes)', 68)`);
+  await run(`byId('add-byte').click()`);
+  assert.equal(await run(`return byId('page').value`), '1');
+  assert.equal((await run('return view()')).cells.at(-1), '00 Byte_69');
+  await run(`press('Edit message'); type('Length (bytes)', 4095); setSize('page', 63); byId('page').dispatchEvent(new Event('change'))`);
+  assert.equal(await run(`return !!byId('add-byte')`), false);
+});
+
+test('a larger type adds the missing bytes and going back removes them', async () => {
+  await open('editor.html');
+  // The last field: the message and its length grow.
+  await run(`press('Device'); sampleBytes('00 01 00 04 02 01 03 2A'); part('data'); setSize('field-type', 'int32')`);
+  let view = await run('return view()');
+  assert.deepEqual([view.error, view.sample], ['', '00 01 00 07 02 01 03 2A 00 00 00']);
+  assert.equal(await run('return document.activeElement.id'), 'dbc-field-type');
+  assert.match(await run(`return document.querySelector('.message-title').textContent`), /11 bytes/);
+  await run(`setSize('field-type', 'float64'); setSize('field-type', 'uint16')`);
+  assert.equal((await run('return view()')).sample, '00 01 00 05 02 01 03 2A 00');
+  await run(`setSize('field-type', 'uint8')`);
+  assert.equal((await run('return view()')).sample, '00 01 00 04 02 01 03 2A');
+  // In the middle: the fields behind move back with their values.
+  await run(`part('data', 1); setSize('field-type', 'uint16')`);
+  view = await run('return view()');
+  assert.deepEqual([view.error, view.sample], ['', '00 01 00 05 02 01 00 03 2A']);
+  assert.deepEqual(view.cells.slice(-4), ['01 Connection', '00 Connection', '03 Attempts', '2A DeviceID']);
+  // Any other edit makes the size final.
+  await run(`type('Name', 'Link'); setSize('field-type', 'uint8')`);
+  view = await run('return view()');
+  assert.deepEqual([view.error, view.cells.length], ['', 9]);
+  // Nested lengths follow, and free bytes at the end are used before the message grows.
+  await run(`press('Gateway'); sampleBytes('00 01 00 06 10 04 01 02 2A 37'); part('data', 0); setSize('field-type', 'uint32')`);
+  view = await run('return view()');
+  assert.deepEqual([view.error, view.sample], ['', '00 01 00 09 10 07 01 05 2A 00 00 00 37']);
+  assert.match(await run(`return document.querySelector('.message-title').textContent`), /16 bytes/);
 });
 
 test('long messages show only their data, one page at a time', async () => {
@@ -257,13 +416,13 @@ test('long messages show only their data, one page at a time', async () => {
   await run(`setSize('page', 4); byId('page').dispatchEvent(new Event('change'))`);
   assert.equal(await run('return document.activeElement.id'), 'dbc-page');
   assert.equal(await run(`return document.querySelector('.cell.is-data small').textContent`), '261');
-  await run(`[...document.querySelectorAll('.cell.is-data')].at(-1).click(); type('Byte name', 'Last')`);
+  await run(`[...document.querySelectorAll('.cell.is-data')].at(-1).click(); type('Name', 'Last')`);
   view = await run('return view()');
   assert.equal(view.error, '');
   assert.equal(view.cells.at(-1), '00 Last');
   assert.equal(view.sample.split(' ').length, 300);
   assert.match(view.sample, /^00 01 01 28 /);
-  await run(`setSize('own-length', 1)`);
+  await run(`part('length'); setSize('own-length', 1)`);
   assert.match((await run('return view()')).error, /cannot count up to Last/);
   assert.ok(await run(`return byId('frame').offsetHeight`) < 420);
   await run(`setSize('own-length', 2); press('Fixed signals')`);
@@ -282,11 +441,11 @@ test('the analyzer joins split messages and opens the joined data', async () => 
   const rows = await run(`return [...document.querySelectorAll('.decoded')].map(d => d.textContent).filter(t => t.startsWith('Report'))`);
   assert.equal(rows.length, 3);
   assert.equal(rows[0], 'Report · 6 of 20 bytes');
-  assert.match(rows[2], /Length=16 · Temperature=21 · Humidity=45 · .*Status=Warning \[2\]$/);
+  assert.match(rows[2], /Length=16 · Temperature=21.5 degC · Humidity=45 · .*Status=Warning \[2\]$/);
   await run(`[...document.querySelectorAll('.inspectable')].find(d => d.textContent.includes('559')).click();
     for (let i = 0; i < 100 && !popup.document.querySelector('.cell'); i++) await new Promise(r => setTimeout(r, 50));`);
   assert.equal(await run(`return popup.document.getElementById('dbc-sample').value`),
-    '00 01 00 10 15 2D 00 00 00 00 00 00 00 00 00 00 00 00 00 02');
+    '00 01 00 10 00 D7 2D 00 00 00 00 00 00 00 00 00 00 00 00 02');
   await run('popup.close()');
   await send('Page.bringToFront');
 });
@@ -301,6 +460,17 @@ test('deep nesting and narrow screens do not scroll the page sideways', async ()
   await shot('root.png');
   await run(`${tree('Forward')}.click()`);
   await shot('container.png');
+  await run(`press('Device')`);
+  await run(`document.querySelector('.contents button').click()`);
+  await shot('add.png');
+  await run(`press('Gateway'); ${tree('Forward')}.click()`);
+  await run(`part('code', 0)`);
+  await shot('code.png');
+  await run(`part('length', 0)`);
+  await shot('length.png');
+  await run(`part('code')`);
+  await shot('inside.png');
+  await run(`part('payload')`);
   await run(`${tree('Door')}.click()`);
   await shot('leaf.png');
   await send('Emulation.setDeviceMetricsOverride', { width: 400, height: 2000, deviceScaleFactor: 1, mobile: true });
@@ -315,7 +485,9 @@ test('deep nesting and narrow screens do not scroll the page sideways', async ()
   await send('Emulation.clearDeviceMetricsOverride');
   assert.equal(await run(fits), true);
   await shot('deep.png');
-  await run(`press('+ Add'); type('Length (bytes)', 300); press('Function codes', byId('fields')); setSize('own-code', 4); setSize('own-length', 3); scrollTo(0, 0)`);
+  await run(`press('Report'); document.querySelector('.contents button').click(); scrollTo(0, 0)`);
+  await shot('field.png');
+  await run(`press('+ Add'); type('Length (bytes)', 300); press('Function codes', byId('fields')); setSize('own-code', 4); part('length'); setSize('own-length', 3); scrollTo(0, 0)`);
   await shot('long.png');
   await send('Emulation.setDeviceMetricsOverride', { width: 400, height: 1600, deviceScaleFactor: 1, mobile: true });
   assert.equal(await run(fits), true);

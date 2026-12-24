@@ -1,4 +1,4 @@
-import { functionHeader, headerSize, findFunction, matchFunctions, decodeLevels, isSegmented, maxSize, writeDbc, validate, key, hex, decode, positions, readDbcFile } from './dbc.js';
+import { functionHeader, headerSize, hasCode, hasLength, findFunction, matchFunctions, decodeLevels, isSegmented, maxSize, sizeOfField, rawRange, writeDbc, validate, key, hex, decode, positions, readDbcFile } from './dbc.js';
 
 const $ = id => document.getElementById('dbc-' + id);
 function el(parent, tag, text = '', cls = '') {
@@ -79,6 +79,17 @@ function pager(parent, count, first, draw) {
   return [from, to];
 }
 const current = () => messages[selected];
+// The part of the frame the card below edits: code, length or payload. In a container,
+// inside means the header of the functions in it instead of its own.
+let part = 'payload', inside = false;
+function showPart(name, isInside = false) {
+  part = name;
+  inside = isInside;
+}
+function shownPart(m) {
+  const fn = pathOf(m).at(-1);
+  return { name: part, inside: part !== 'payload' && (!fn || (inside && !!fn.nested)) };
+}
 // The open function of each message, as a path from the outside in. An empty path
 // is the message itself. Messages and functions both act as containers of functions.
 const selections = new WeakMap(), collapsed = new WeakSet();
@@ -111,6 +122,9 @@ function payloadStart(m, path) {
   return level ? level.base + headerSize(level.layout) : 0;
 }
 const sizeOf = m => Math.max(0, Math.min(maxSize, Math.trunc(m.size) || 0));
+const endOf = f => f.index + sizeOfField(f);
+const dataEnd = fn => Math.max(0, ...fn.fields.map(endOf));
+const fieldAt = (fn, i) => fn.fields.find(f => i >= f.index && i < endOf(f));
 const firstByte = fn => fn?.fields.length ? Math.min(...fn.fields.map(f => f.index)) : 0;
 const countOf = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 const bytesOf = data => Array.from(data, b => hex(b).padStart(2, '0')).join(' ');
@@ -139,6 +153,7 @@ function drawMenu() {
     const b = selectedButton(line, '', () => {
       selected = i;
       showByte(0);
+      showPart('payload');
       if (m.functions) selections.set(m, []);
       render();
     }, open && !path.length);
@@ -161,7 +176,10 @@ function addButton(line, m, path) {
   b.className = 'add';
   b.title = 'Add a function inside ' + name;
   b.setAttribute('aria-label', b.title);
-  if (!hasRoom(m, path)) {
+  if (isSingle(path.at(-1) ?? m)) {
+    b.disabled = true;
+    b.title = singleHint;
+  } else if (!hasRoom(m, path)) {
     b.disabled = true;
     b.title = 'No room for a function code and length inside ' + name;
   }
@@ -184,7 +202,7 @@ function drawTree(parent, m, layout, above, open) {
       toggle.setAttribute('aria-label', 'Functions inside ' + fn.name);
     } else el(line, 'span', '', 'toggle');
     const b = selectedButton(line, '', () => select(m, path), fn === open.at(-1));
-    el(b, 'code', codeText(layout, fn));
+    if (hasCode(layout)) el(b, 'code', codeText(layout, fn));
     el(b, 'strong', fn.name);
     b.title = fn.name;
     addButton(line, m, path);
@@ -224,7 +242,7 @@ function previewFunctions(m, data) {
   };
   levels.forEach((level, depth) => {
     if (level.truncated) return line(depth, 'The data ends before the function code and length are complete', 'issue');
-    line(depth, codeOf(Number(level.code), level.layout.signals[0].bits / 4) + ' ' + (level.fn?.name ?? 'Unknown function') +
+    line(depth, (hasCode(level.layout) ? codeOf(Number(level.code), level.layout.signals[0].bits / 4) + ' ' : '') + (level.fn?.name ?? 'Unknown function') +
       ' · ' + countOf(Number(level.length), 'byte'), 'function');
   });
   levels.toReversed().forEach((level, i) => {
@@ -236,11 +254,11 @@ function previewFunctions(m, data) {
         'Byte ' + unnamed[0].number) + ' = ' + bytesOf(unnamed.map(b => b.value)), 'unnamed');
       unnamed = [];
     };
-    for (const b of level.bytes) {
-      if (!b.field) { unnamed.push(b); continue; }
+    for (const item of level.items) {
+      const { field, text } = item;
+      if (!field) { unnamed.push(item); continue; }
       flush();
-      line(depth, b.field.name + ' = ' + (b.label ? b.label + ' [' + b.value + ']' : b.value) +
-        (b.field.comment ? ' (' + b.field.comment + ')' : ''));
+      line(depth, field.name + ' = ' + text + (field.comment ? ' (' + field.comment + ')' : ''));
     }
     flush();
     if (level.available < level.length) {
@@ -278,6 +296,7 @@ function apply() {
 }
 function change(rebuild = false) {
   dirty = true;
+  typing = null;
   const m = current();
   if (m?.functions && m.example && m.sample === m.example) {
     fill(m);
@@ -302,19 +321,18 @@ function sampleFor(m, path = pathOf(m)) {
   const data = new Uint8Array(Math.max(headerSize(m), sizeOf(m)));
   const leaf = chain.at(-1);
   const free = Math.max(0, data.length - payloadStart(m, chain));
-  let length = leaf.fields.length ? Math.min(free, Math.max(...leaf.fields.map(f => f.index)) + 1) : free;
+  let length = leaf.fields.length ? Math.min(free, dataEnd(leaf)) : free;
   const levels = levelsOf(m, chain).reverse();
   // Every length field on the way out has to be able to count the payload.
   let headers = 0;
   for (const { layout } of levels) {
-    length = Math.max(0, Math.min(length, 2 ** layout.signals[1].bits - 1 - headers));
+    if (hasLength(layout)) length = Math.max(0, Math.min(length, 2 ** layout.signals[1].bits - 1 - headers));
     headers += headerSize(layout);
   }
   for (const { layout, base, fn } of levels) {
     if (base + headerSize(layout) <= data.length) {
       for (const [signal, n] of [[layout.signals[0], fn.code], [layout.signals[1], length]]) {
-        const at = base + (signal.start >> 3), width = signal.bits / 8;
-        for (let i = 0; i < width; i++) data[at + (signal.little ? i : width - 1 - i)] = Math.floor(n / 256 ** i);
+        writeNumber(data, base + (signal.start >> 3), signal.bits / 8, signal.little, n);
       }
     }
     length += headerSize(layout);
@@ -336,6 +354,7 @@ function keepSample(m, path) {
   if (!matches(m, path)) fill(m, path);
 }
 function open(m, path) {
+  inside = false;
   selections.set(m, path);
   showByte(firstByte(path.at(-1)));
   for (const node of path.slice(0, -1)) collapsed.delete(node);
@@ -345,7 +364,20 @@ function select(m, path) {
   keepSample(m, path);
   render();
 }
-const hasRoom = (m, path) => !!layoutOf(path.at(-1) ?? m) || payloadStart(m, path) + 2 <= m.size;
+// Without a function code nothing could tell a second function apart.
+const isSingle = node => !!layoutOf(node) && !hasCode(layoutOf(node));
+const singleHint = 'Only one function is possible without a function code. Choose a code size of 1 byte or more.';
+// A new header repeats the enclosing sizes if they fit. It always has a code, so functions can be added.
+function nestedSizes(m, path) {
+  const [code, length] = levelsOf(m, path)[path.length - 1].layout.signals.map(s => s.bits / 8);
+  const sizes = [Math.max(1, code), length];
+  return payloadStart(m, path) + sizes[0] + sizes[1] <= m.size ? sizes : [1, Math.min(1, length)];
+}
+const hasRoom = (m, path) => {
+  if (layoutOf(path.at(-1) ?? m)) return true;
+  const [code, length] = nestedSizes(m, path);
+  return payloadStart(m, path) + code + length <= m.size;
+};
 
 function freeCode(layout) {
   const limit = 2 ** layout.signals[0].bits;
@@ -360,16 +392,17 @@ function freeCode(layout) {
 // Turns the payload of a function into a container and suggests its first code.
 function nest(m, path) {
   const fn = path.at(-1);
-  if (fn.fields.length && !confirm('Replace the ' + countOf(fn.fields.length, 'named byte') + ' of ' + fn.name + ' with functions?')) return;
+  // Bytes that were only clicked hold nothing worth asking about.
+  if (!fn.fields.every(untouched) && !confirm('Replace the ' + countOf(fn.fields.length, 'field') + ' of ' + fn.name + ' with functions?')) return;
   const start = payloadStart(m, path);
-  const [code, length] = levelsOf(m, path)[path.length - 1].layout.signals;
-  const wide = start + (code.bits + length.bits) / 8 <= m.size;
-  fn.nested = { signals: functionHeader(wide ? code.bits / 8 : 1, wide ? length.bits / 8 : 1, code.little), functions: [] };
+  const { little } = levelsOf(m, path)[path.length - 1].layout.signals[0];
+  const [code, length] = nestedSizes(m, path);
+  fn.nested = { signals: functionHeader(code, length, little), functions: [] };
   fn.fields = [];
   collapsed.delete(fn);
   // A recorded frame already contains a code. Zeros come from the generated example.
-  const bytes = matches(m, path) ? [...bytesFrom(m.sample).subarray(start, start + (wide ? code.bits / 8 : 1))] : [];
-  if (code.little) bytes.reverse();
+  const bytes = matches(m, path) ? [...bytesFrom(m.sample).subarray(start, start + code)] : [];
+  if (little) bytes.reverse();
   return bytes.reduce((n, b) => n * 256 + b, 0) || 1;
 }
 function addFunction(m, path, code, stay = false) {
@@ -385,6 +418,7 @@ function addFunction(m, path, code, stay = false) {
   layout.functions.push(fn);
   collapsed.delete(node);
   open(m, stay ? path : [...path, fn]);
+  showPart(stay ? 'payload' : 'code');
   keepSample(m, [...path, fn]);
   change(true);
   if (stay) return;
@@ -399,6 +433,7 @@ function removeFunction(m, path) {
   layout.functions.splice(layout.functions.indexOf(fn), 1);
   if (!layout.functions.length) delete parent.nested;
   open(m, above);
+  showPart('payload');
   fill(m, above);
   change(true);
 }
@@ -407,6 +442,7 @@ function switchLayout(m, functions) {
   if ((m.functions || m.signals.length || m.tlv) && !confirm('Replace the fields in this message with a new layout?')) return;
   delete m.tlv;
   showByte(0);
+  showPart('code');
   if (functions) {
     const data = bytesFrom(sample.value);
     const code = data?.length > 1 ? data[0] * 256 + data[1] : 1;
@@ -485,7 +521,10 @@ function drawFrame(m) {
   const data = bytesFrom(matches(m, path) ? m.sample : sampleFor(m));
   const group = (title, cls, depth) => {
     const g = el(box, 'div', '', 'group ' + cls);
-    const head = depth === undefined ? el(g, 'span', title, 'group-title') : button(g, title, () => select(m, path.slice(0, depth + 1)));
+    const head = depth === undefined ? el(g, 'span', title, 'group-title') : button(g, title, () => {
+      showPart('code');
+      select(m, path.slice(0, depth + 1));
+    });
     head.classList.add('group-title');
     head.title = title;
     if (depth === path.length - 1) head.setAttribute('aria-current', 'true');
@@ -499,60 +538,189 @@ function drawFrame(m) {
     c.title = 'Byte ' + (i + 1) + ' · ' + text;
     return c;
   };
+  const shown = shownPart(m);
+  // Selects what the card below shows. The redrawn cell keeps the focus.
+  const choose = (c, to, name, isInside) => {
+    c.dataset.part = name + (isInside ? '-inside' : '') + to.length;
+    c.setAttribute('aria-pressed', String(to.length === path.length && shown.name === name && (name === 'payload' || shown.inside === isInside)));
+    const { part: id, at } = c.dataset;
+    c.onclick = () => {
+      if (to.length < path.length) select(m, to);
+      showPart(name, isInside);
+      drawFrame(m);
+      drawDetail(m);
+      const cells = [...$('frame').querySelectorAll(`[data-part="${id}"]`)];
+      (cells.find(c => c.dataset.at === at) ?? cells[0])?.focus({ preventScroll: true });
+    };
+  };
+  const payload = (title, text, note) => {
+    const c = el(group(title, 'any'), 'button', '', 'cell is-data is-payload');
+    el(c, 'code', text);
+    el(c, 'span', note);
+    choose(c, path, 'payload', false);
+  };
   for (const [depth, level] of levelsOf(m, path).entries()) {
     const { layout, base } = level;
-    const cells = level.fn ? group(codeText(layout, level.fn) + ' ' + level.fn.name, '', depth) : group('Function inside', 'any');
-    const split = base + layout.signals[0].bits / 8, end = base + headerSize(layout);
-    for (let i = base; i < end; i++) {
-      const part = i < split ? 'code' : 'length';
-      const c = cell(cells, 'button', i, i < split ? 'Code' : 'Length', 'is-' + part);
-      c.title += ' · click to change its size';
-      c.onclick = () => {
-        if (level.fn && level.fn !== fn) select(m, path.slice(0, depth + 1));
-        const input = $((level.fn ? 'own-' : 'inside-') + part);
-        input.focus();
-        input.scrollIntoView({ block: 'nearest' });
-      };
+    const cells = level.fn ? group((codeText(layout, level.fn) + ' ' + level.fn.name).trim(), '', depth) : group('Function inside', 'any');
+    const to = level.fn ? path.slice(0, depth + 1) : path;
+    let at = base;
+    for (const [n, name, title] of [[0, 'code', 'Code'], [1, 'length', 'Length']]) {
+      const end = at + layout.signals[n].bits / 8;
+      // A part without bytes keeps a place, so it can be selected and brought back.
+      if (at === end) {
+        const c = el(cells, 'button', '', 'cell none is-' + name);
+        el(c, 'code', '–');
+        el(c, 'span', 'No ' + name);
+        choose(c, to, name, !level.fn);
+      }
+      for (; at < end; at++) {
+        const c = cell(cells, 'button', at, title, 'is-' + name);
+        c.dataset.at = at;
+        choose(c, to, name, !level.fn);
+      }
     }
   }
   if (!fn || fn.nested) {
     const { layout, base } = levelsOf(m, path).at(-1);
     const start = base + headerSize(layout);
-    if (start < size) {
-      el(group('Payload', 'any'), 'div', (start + 1 === size ? 'Byte ' : 'Bytes ' + (start + 1) + '–') + size +
-        ' · depends on the function', 'rest muted small');
-    }
-    return;
+    return payload('Payload', start < size ? (start + 1 === size ? 'Byte ' : 'Bytes ' + (start + 1) + '–') + size : 'No bytes left',
+      'Depends on the function');
   }
   const start = payloadStart(m, path);
-  const count = Math.max(size - start, ...fn.fields.map(f => f.index + 1));
-  if (count < 1) return;
+  const count = Math.max(size - start, dataEnd(fn));
+  const byByte = new Map();
+  for (const f of fn.fields) for (let i = f.index; i < Math.min(endOf(f), count); i++) byByte.set(i, f);
+  const addCell = parent => {
+    if (start + count >= maxSize) return;
+    const c = el(parent, 'button', '', 'cell is-new');
+    c.id = 'dbc-add-byte';
+    el(c, 'code', '+');
+    el(c, 'span', 'Add byte');
+    c.title = 'Make the message one byte longer and name the new byte';
+    c.onclick = () => addByte(m, path, count);
+  };
+  if (count < 1) {
+    payload('Data', 'No bytes', 'Plain command');
+    return addCell(box.lastChild.lastChild);
+  }
   const cells = group('Data · click a byte to name it', count > 16 ? 'data long' : 'data');
   const [from, to] = pager(cells.previousSibling, count, start + 1, () => drawFrame(m));
   for (let i = from; i < to; i++) {
-    const f = fn.fields.find(f => f.index === i);
-    const c = cell(cells, 'button', start + i, f ? f.name : '+', 'is-data' + (f ? ' named' : ''));
+    const f = byByte.get(i), more = f && i > f.index;
+    const c = cell(cells, 'button', start + i, f ? f.name : '+', 'is-data' + (f ? ' named' : '') + (more ? ' more' : ''));
     c.dataset.byte = i;
     c.setAttribute('aria-label', 'Byte ' + (start + i + 1) + (f ? ' ' + f.name : ', not named'));
-    c.setAttribute('aria-pressed', String(!!f && i === byteIndex));
+    c.setAttribute('aria-pressed', String(shown.name === 'payload' && !!f && f.index === byteIndex));
     c.onclick = () => {
-      showByte(i);
+      byteIndex = f?.index ?? i;
+      showPart('payload');
       if (!f) {
         defineByte(fn, start, i);
         change();
       } else drawFrame(m);
-      drawByte(m);
+      drawDetail(m);
       if (f) return box.querySelector(`[data-byte="${i}"]`).focus({ preventScroll: true });
       $('byte-name').focus();
       $('byte-name').select();
     };
   }
+  if (to === count) addCell(cells);
   cells.scrollTop = scroll;
 }
 
-const codeText = (layout, f) => codeOf(f.code, layout.signals[0].bits / 4) +
+const codeText = (layout, f) => !hasCode(layout) ? '' : codeOf(f.code, layout.signals[0].bits / 4) +
   (f.end == null ? '' : '–' + codeOf(f.end, layout.signals[0].bits / 4));
-const defineByte = (fn, start, index) => fn.fields.push({ index, name: 'Byte_' + (start + index + 1), comment: '', labels: [] });
+const defineByte = (fn, start, index) => fn.fields.push({ index, name: 'Byte_' + (start + index + 1), comment: '', labels: [],
+  size: 1, little: false, signed: false, float: false, factor: 1, offset: 0, unit: '' });
+// Appends a named byte to the message. The length fields count it right away.
+function addByte(m, path, index) {
+  const fn = path.at(-1), start = payloadStart(m, path);
+  defineByte(fn, start, index);
+  m.size = start + index + 1;
+  if (m.sample !== m.example) growSample(m, path, index, 1, index + 1);
+  showByte(index);
+  showPart('payload');
+  change(true);
+  $('frame').querySelector(`[data-byte="${index}"]`).scrollIntoView({ block: 'nearest' });
+  $('byte-name').focus();
+  $('byte-name').select();
+}
+// Fits typed or recorded bytes to a payload that got `added` bytes at index `at`, and makes
+// every length on the way count at least up to index `end`. The known values stay.
+function growSample(m, path, at, added, end) {
+  if (!matches(m, path)) return fill(m, path);
+  const start = payloadStart(m, path), old = bytesFrom(m.sample), found = decodeLevels(m, old);
+  let used = start + end;
+  const lengths = levelsOf(m, path).map(({ layout, base }, i) => {
+    const from = base + headerSize(layout), length = Number(found[i].length);
+    const grown = from + length + (from + length >= start + at ? added : 0);
+    const last = Math.min(m.size, Math.max(grown, start + end));
+    if (hasLength(layout)) used = Math.max(used, last);
+    return last - from;
+  });
+  const data = new Uint8Array(Math.max(used, Math.min(m.size, old.length + added)));
+  data.set(old.subarray(0, start + at));
+  const tail = start + at + added;
+  if (tail < data.length) data.set(old.subarray(start + at, start + at + data.length - tail), tail);
+  for (const [i, { layout, base }] of levelsOf(m, path).entries()) {
+    const signal = layout.signals[1], width = signal.bits / 8;
+    if (width && lengths[i] >= 256 ** width) return fill(m, path);
+    writeNumber(data, base + (signal.start >> 3), width, signal.little, lengths[i]);
+  }
+  m.sample = bytesOf(data);
+}
+function writeNumber(data, at, width, little, n) {
+  for (let i = 0; i < width; i++) data[at + (little ? i : width - 1 - i)] = Math.floor(n / 256 ** i);
+}
+// Growing a field may absorb neighbors that were only named automatically.
+const untouched = f => /^Byte_\d+$/.test(f.name) && !f.comment && !f.labels.length && sizeOfField(f) === 1;
+function largestSize(fn, f, count) {
+  let size = 1;
+  while (size < 8 && f.index + size < count) {
+    const next = fieldAt(fn, f.index + size);
+    if (next && next !== f && !untouched(next)) break;
+    size++;
+  }
+  return Math.max(size, sizeOfField(f));
+}
+// The usual names for size and number type together, from uint8 to float64.
+const fieldTypes = [1, 2, 3, 4, 5, 6, 7, 8].flatMap(size =>
+  ['uint', 'int', ...([4, 8].includes(size) ? ['float'] : [])].map(kind => [kind + size * 8, size]));
+const typeOf = f => (f.float ? 'float' : f.signed ? 'int' : 'uint') + sizeOfField(f) * 8;
+function resizeField(fn, f, size) {
+  fn.fields = fn.fields.filter(other => other === f || other.index < f.index || other.index >= f.index + size);
+  f.size = size;
+}
+
+// The state before the first of several type choices in a row. Each choice starts from it,
+// so trying a large type and going back leaves no extra bytes behind.
+let typing = null;
+function setType(m, path, f, name) {
+  const fn = path.at(-1), start = payloadStart(m, path), size = fieldTypes.find(([type]) => type === name)[1];
+  if (typing?.f === f) {
+    fn.fields = typing.fields.map(([other, copy]) => Object.assign(other, copy));
+    Object.assign(m, typing.message);
+  } else {
+    typing = { f, fields: fn.fields.map(other => [other, { ...other }]), message: { size: m.size, sample: m.sample, example: m.example } };
+  }
+  // Missing bytes are inserted. The fields behind move back and the message grows if it has to.
+  const room = largestSize(fn, f, sizeOf(m) - start), added = Math.max(0, size - room), at = f.index + room;
+  for (const other of added ? fn.fields : []) {
+    if (other.index < at) continue;
+    if (other.name === 'Byte_' + (start + other.index + 1)) other.name = 'Byte_' + (start + other.index + added + 1);
+    other.index += added;
+  }
+  resizeField(fn, f, size);
+  f.float = name.startsWith('float');
+  f.signed = name.startsWith('int');
+  m.size = Math.max(sizeOf(m), start + dataEnd(fn));
+  if (m.sample !== m.example) growSample(m, path, at, added, endOf(f));
+  const before = typing;
+  change(true);
+  typing = before;
+  $('frame').querySelector(`[data-byte="${f.index}"]`)?.scrollIntoView({ block: 'nearest' });
+  $('field-type').focus();
+}
 
 function drawFunctions(m) {
   const frame = el(fields.firstElementChild, 'div', '', 'frame');
@@ -560,19 +728,25 @@ function drawFunctions(m) {
   card().id = 'dbc-detail';
   drawDetail(m);
 }
+// Shows only the part selected in the frame: function code, length or payload.
 function drawDetail(m) {
   const box = $('detail');
   box.replaceChildren();
-  const path = pathOf(m), fn = path.at(-1);
-  if (!fn) return drawContents(m, path, box);
-  const { layout } = levelsOf(m, path)[path.length - 1];
+  const path = pathOf(m), fn = path.at(-1), { name, inside } = shownPart(m);
   const top = between(box);
   const title = el(top, 'div', '', 'message-title');
-  el(title, 'h2', fn.name);
-  const above = [m, ...path.slice(0, -1)].map(n => n.name);
-  if (above.length > 4) above.splice(1, above.length - 3, '…');
-  el(title, 'span', 'in ' + above.join(' › '), 'muted small');
-  const remove = button(top, 'Remove', () => removeFunction(m, path));
+  el(title, 'h2', { code: 'Function code', length: 'Length', payload: 'Payload' }[name]);
+  const names = [m, ...path].map(n => n.name);
+  if (names.length > 5) names.splice(1, names.length - 4, '…');
+  const where = el(title, 'span', (inside ? 'of the functions inside ' : 'of ') + names.join(' › '), 'muted small');
+  if (name === 'payload') return drawPayload(m, path, box);
+  const node = inside ? fn ?? m : path.at(-2) ?? m, layout = layoutOf(node), id = inside ? 'inside' : 'own';
+  if (name === 'length') return drawFormat(m, box, layout, id, name, node);
+  if (inside) {
+    drawFormat(m, box, layout, id, name, node);
+    return drawContents(m, path, box);
+  }
+  const remove = button(top, 'Remove function', () => removeFunction(m, path));
   remove.className = 'danger';
   remove.disabled = path.length === 1 && m.functions.length === 1;
   if (remove.disabled) remove.title = 'A message needs at least one function';
@@ -583,14 +757,21 @@ function drawDetail(m) {
     sample.value = m.sample;
     change();
   };
-  field(definition, 'Code (hex)', hex(fn.code).padStart(layout.signals[0].bits / 4, '0'),
-    v => { fn.code = fromHex(v); recode(); }).id = 'dbc-code';
-  field(definition, 'Last code, for a range', fn.end == null ? '' : hex(fn.end),
-    v => { fn.end = v ? fromHex(v) : null; recode(); }, { placeholder: 'Same code' });
-  drawFormat(m, box, layout, 'own', 'Shared by all functions in ' + (path.at(-2) ?? m).name + '. The length counts the payload without padding.');
-  definition.oninput = () => { title.firstChild.textContent = fn.name; };
-
-  el(box, 'h3', 'What is in the payload?', 'question');
+  if (hasCode(layout)) {
+    field(definition, 'Code (hex)', hex(fn.code).padStart(layout.signals[0].bits / 4, '0'),
+      v => { fn.code = fromHex(v); recode(); }).id = 'dbc-code';
+    field(definition, 'Last code, for a range', fn.end == null ? '' : hex(fn.end),
+      v => { fn.end = v ? fromHex(v) : null; recode(); }, { placeholder: 'Same code' });
+  }
+  definition.oninput = () => {
+    names[names.length - 1] = fn.name;
+    where.textContent = 'of ' + names.join(' › ');
+  };
+  drawFormat(m, box, layout, id, name, node);
+}
+function drawPayload(m, path, box) {
+  const fn = path.at(-1);
+  if (!fn) return drawContents(m, path, box);
   const choices = el(box, 'div', '', 'choices');
   const choice = (name, text, active, action) => {
     const b = selectedButton(choices, '', () => { if (!active) action(); }, active);
@@ -598,18 +779,19 @@ function drawDetail(m) {
     el(b, 'span', text, 'muted small');
     return b;
   };
-  choice('Data', 'Name each byte and its values', !fn.nested, () => {
+  choice('Data', 'Name the bytes and explain their values', !fn.nested, () => {
     if (!confirm('Remove the ' + countOf(fn.nested.functions.length, 'function') + ' inside ' + fn.name + '?')) return;
     delete fn.nested;
     open(m, path);
     fill(m, path);
     change(true);
   });
-  const inside = choice('More functions', 'Again a function code, length and payload', !!fn.nested,
+  const more = choice('More functions', 'Again a function code, length and payload', !!fn.nested,
     () => addFunction(m, path, undefined, true));
   if (!hasRoom(m, path)) {
-    inside.disabled = true;
-    inside.lastChild.textContent = 'Needs 2 free bytes. Increase the message length.';
+    const [code, length] = nestedSizes(m, path);
+    more.disabled = true;
+    more.lastChild.textContent = 'Needs ' + countOf(code + length, 'free byte') + '. Increase the message length.';
   }
   if (fn.nested) return drawContents(m, path, box);
   el(box, 'div').id = 'dbc-byte';
@@ -621,36 +803,56 @@ const summary = fn => fn.nested ? countOf(fn.nested.functions.length, 'function'
 function drawContents(m, path, box) {
   const node = path.at(-1) ?? m, layout = layoutOf(node);
   const top = between(box);
-  el(top, path.length ? 'h3' : 'h2', 'Functions inside ' + node.name);
-  button(top, '+ Function', () => addFunction(m, path));
+  top.classList.add('section');
+  el(top, 'h3', 'Functions inside ' + node.name);
+  const more = button(top, '+ Function', () => addFunction(m, path));
+  more.disabled = isSingle(node);
+  if (more.disabled) more.title = singleHint;
   const list = el(box, 'div', '', 'contents');
   for (const f of layout.functions) {
     const b = button(list, '', () => select(m, [...path, f]));
-    el(b, 'code', codeText(layout, f));
+    if (hasCode(layout)) el(b, 'code', codeText(layout, f));
     el(b, 'strong', f.name);
     el(b, 'span', summary(f), 'muted small');
     el(b, 'span', '›', 'muted');
   }
-  drawFormat(m, box, layout, 'inside', 'Every function inside ' + node.name + ' starts with this code and length.');
 }
-// The sizes of the function code and length that all functions of a layout share.
-function drawFormat(m, box, layout, id, note) {
-  const [code, length] = layout.signals;
+// The size of the function code or length. All functions of a layout share it.
+function drawFormat(m, box, layout, id, part, node) {
   const line = row(box);
   const add = (name, title, value, items, update) => {
     const input = field(line, title, value, v => {
-      layout.signals = functionHeader(...update(+v));
-      change(true);
+      const sizes = update(+v);
+      if (sizes[0] || !c || dropCode(m, layout, id)) {
+        layout.signals = functionHeader(...sizes);
+        change(true);
+      } else drawDetail(m);
       $(id + '-' + name)?.focus();
     }, { items });
     input.id = 'dbc-' + id + '-' + name;
   };
-  const sizes = [1, 2, 3, 4].map(n => [n, countOf(n, 'byte')]);
-  const c = code.bits / 8, l = length.bits / 8, little = code.little;
-  add('code', 'Function code size', c, sizes, v => [v, l, little]);
-  add('length', 'Length size', l, sizes, v => [c, v, little]);
-  if (c + l > 2) add('order', 'Byte order', +little, [[0, 'Big endian · 00 01 = 1'], [1, 'Little endian · 01 00 = 1']], v => [c, l, !!v]);
-  el(box, 'p', note, 'muted small note');
+  const sizes = [0, 1, 2, 3, 4].map(n => [n, n ? countOf(n, 'byte') : '0 bytes · none']);
+  const [c, l] = layout.signals.map(s => s.bits / 8), { little } = layout.signals[0], isCode = part === 'code';
+  if (isCode) add('code', 'Function code size', c, sizes, v => [v, l, little]);
+  else add('length', 'Length size', l, sizes, v => [c, v, little]);
+  const ordered = (isCode ? c : l) > 1;
+  if (ordered) add('order', 'Byte order', +little, [[0, 'Big endian · 00 01 = 1'], [1, 'Little endian · 01 00 = 1']], v => [c, l, !!v]);
+  el(box, 'p', [
+    isCode ? !c && 'Without a function code there is exactly one function, and it always applies.' :
+      l ? 'The length counts the payload without padding.' : 'Without a length, the payload reaches to the end of the data.',
+    'Shared by all functions in ' + node.name + '.',
+    ordered && (isCode ? l : c) > 1 && 'The byte order also applies to the ' + (isCode ? 'length.' : 'function code.'),
+  ].filter(Boolean).join(' '), 'muted small note');
+}
+// Without a code only one function can stay: the open one, or the first of a container.
+function dropCode(m, layout, id) {
+  const keep = id === 'own' ? pathOf(m).at(-1) : layout.functions[0], others = layout.functions.length - 1;
+  if (others && !confirm('Without a function code only one function is possible. Keep ' + keep.name + ' and remove the other ' +
+    countOf(others, 'function') + '?')) return false;
+  layout.functions = [keep];
+  // The code is hidden now, but comes back with its field. It must not stay invalid.
+  if (!Number.isSafeInteger(keep.code)) keep.code = 1;
+  return true;
 }
 
 function drawByte(m) {
@@ -658,9 +860,9 @@ function drawByte(m) {
   const box = $('byte');
   box.replaceChildren();
   const f = fn.fields.find(f => f.index === byteIndex);
-  const free = Array.from({ length: Math.max(0, size - start) }, (_, i) => i).filter(i => !fn.fields.some(f => f.index === i));
+  const free = Array.from({ length: Math.max(0, size - start) }, (_, i) => i).filter(i => !fieldAt(fn, i));
   const top = between(box);
-  el(top, 'h3', f ? 'Byte ' + (start + f.index + 1) : 'Data bytes');
+  el(top, 'h3', !f ? 'Data bytes' : sizeOfField(f) === 1 ? 'Byte ' + (start + f.index + 1) : 'Bytes ' + (start + f.index + 1) + '–' + (start + endOf(f)));
   const tools = el(top, 'div', '', 'tools');
   if (free.length) {
     const long = size - start > pageSize;
@@ -677,15 +879,33 @@ function drawByte(m) {
         'This function has no payload bytes. That is fine for a plain command. Otherwise increase the message length.', 'muted small');
     return;
   }
-  button(tools, 'Clear byte', () => {
+  button(tools, 'Clear field', () => {
     if (f.labels.length && !confirm('Clear ' + f.name + ' and its value labels?')) return;
     fn.fields.splice(fn.fields.indexOf(f), 1);
     showByte(firstByte(fn));
     change(true);
   }).className = 'danger';
   const names = row(box);
-  bind(names, 'Byte name', f, 'name', { long: true }).id = 'dbc-byte-name';
+  const largest = largestSize(fn, f, size - start);
+  bind(names, 'Name', f, 'name', { long: true }).id = 'dbc-byte-name';
   bind(names, 'Description', f, 'comment', { long: true, placeholder: 'Optional' });
+  const numbers = row(box);
+  const type = field(numbers, 'Data type', typeOf(f), v => setType(m, path, f, v),
+    { items: fieldTypes.map(([name, size]) => [name, name + ' · ' + countOf(size, 'byte')]), long: true });
+  type.id = 'dbc-field-type';
+  // Only the maximum message size limits the choice.
+  const last = start + Math.max(dataEnd(fn), f.index + largest);
+  fieldTypes.forEach(([, size], i) => { type.options[i].disabled = size > largest && last + size - largest > maxSize; });
+  if (sizeOfField(f) > 1) {
+    field(numbers, 'Byte order', +!!f.little, v => { f.little = v === '1'; change(); },
+      { items: [[0, 'Big endian · 00 01 = 1'], [1, 'Little endian · 01 00 = 1']], long: true });
+  }
+  f.factor ??= 1;
+  f.offset ??= 0;
+  bind(numbers, 'Factor', f, 'factor');
+  bind(numbers, 'Offset', f, 'offset');
+  bind(numbers, 'Unit', f, 'unit', { placeholder: 'e.g. °C' });
+  const [low, high] = rawRange(f);
   const values = between(box);
   el(values, 'h3', 'Value labels');
   button(values, '+ Value', () => {
@@ -697,13 +917,13 @@ function drawByte(m) {
     const input = box.querySelector('.value-pair:last-child label:last-of-type input');
     input.focus();
     input.select();
-  }).disabled = f.labels.length >= 256;
-  if (!f.labels.length) el(box, 'p', 'Shows the number until you add labels, for example 0 = Off and 1 = On.', 'muted small');
+  }).disabled = f.labels.length > high;
+  if (!f.labels.length) el(box, 'p', 'Shows raw value × factor + offset. Labels name single raw values, for example 0 = Off and 1 = On.', 'muted small');
   const labels = el(box, 'div', '', 'value-labels');
   for (const l of f.labels) {
     const pair = el(labels, 'div', '', 'value-pair');
     const number = bind(pair, 'Value', l, 'value');
-    number.min = 0; number.max = 255; number.step = 1;
+    number.min = low; number.max = high; number.step = 1;
     bind(pair, 'Meaning', l, 'label');
     const remove = button(pair, '×', () => {
       f.labels.splice(f.labels.indexOf(l), 1);
@@ -839,6 +1059,7 @@ function install(db, name, frame) {
   filename = name;
   dirty = false;
   showByte(0);
+  showPart('payload');
   $('search').value = '';
   selected = frame ? messages.findIndex(m => key(m) === key(frame)) : Math.max(0, messages.findIndex(m => m.functions));
   if (!frame && !messages.length) return add();
@@ -872,6 +1093,7 @@ $('add').onclick = () => add();
 $('search').oninput = drawMenu;
 sample.oninput = () => {
   const m = current();
+  typing = null;
   m.sample = sample.value;
   const data = m.functions && !$('save').disabled && bytesFrom(m.sample);
   // Follow the bytes to the function they select.
@@ -883,6 +1105,7 @@ sample.oninput = () => {
 };
 $('generate').onclick = () => {
   const m = current();
+  typing = null;
   fill(m);
   sample.value = m.sample;
   previewData();
