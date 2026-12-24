@@ -1,0 +1,2 @@
+BO_ 1366 Packet: 12 SensorNode
+CM_ BO_ 1366 "CANhans_TLV_v1:%7B%22start%22%3A0%2C%22tags%22%3A%5B%7B%22type%22%3A1%2C%22name%22%3A%22Counter%22%2C%22kind%22%3A%22unsigned%22%7D%2C%7B%22type%22%3A16%2C%22name%22%3A%22Sensor%22%2C%22kind%22%3A%22group%22%2C%22children%22%3A%5B%7B%22type%22%3A2%2C%22name%22%3A%22Delta%22%2C%22kind%22%3A%22signed%22%7D%2C%7B%22type%22%3A3%2C%22name%22%3A%22Status%22%2C%22kind%22%3A%22text%22%7D%5D%7D%5D%7D";

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DBC editor · CANhans</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="editor.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">CANhans</span><h1>DBC editor</h1></div>
+  <div class="tools">
+    <button id="dbc-new">New</button>
+    <button id="dbc-open">Open .dbc</button>
+    <input id="dbc-file" type="file" accept=".dbc" hidden>
+    <button id="dbc-save">Save .dbc</button>
+    <button id="dbc-apply" class="primary">Use in analyzer ↗</button>
+  </div>
+</header>
+<main>
+  <aside class="card">
+    <div class="file">
+      <strong id="dbc-title"></strong>
+      <div id="dbc-status" class="muted small" role="status"></div>
+    </div>
+    <div class="between"><h2>Messages <span id="dbc-count"></span></h2><button id="dbc-add">+ Add</button></div>
+    <input type="search" id="dbc-search" aria-label="Find message" placeholder="Find by name or CAN ID">
+    <nav id="dbc-messages" aria-label="Messages"></nav>
+    <button id="dbc-demo" class="link">Load example</button>
+  </aside>
+  <section id="workspace">
+    <div id="dbc-error" role="alert"></div>
+    <div id="dbc-fields"></div>
+    <section class="card sample">
+      <div class="between"><h2>Try it with real bytes</h2><button id="dbc-generate">Fill with an example</button></div>
+      <label>Sample bytes (hex)<textarea id="dbc-sample" rows="1" spellcheck="false" placeholder="00 01 00 02 02 01 FF FF"></textarea></label>
+      <output id="dbc-preview" aria-live="polite"></output>
+      <div id="dbc-unknown"></div>
+    </section>
+    <p class="muted small">Edits stay in this tab until you apply or save them. Export creates a new DBC with supported definitions. Keep the original for vendor attributes.</p>
+  </section>
+</main>
+<script type="module" src="editor.js"></script>
+</body>
+</html>

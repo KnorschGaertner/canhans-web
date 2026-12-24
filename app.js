@@ -1,3 +1,7 @@
+import { setupDecoder } from './decoder.js';
+import { setupCatalog } from './catalog.js';
+import { createFlow, sendFrames } from './isotp.js';
+import { readAsc, writeAsc } from './asc.js';
 import { GsUsb, FEATURE, VID, PID, lenToDlc, dlcToLen } from './gs_usb.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -98,14 +102,13 @@ function buildChannels(n) {
     sync();
   }
   const sel = $('#tx-ch');
-  const dsel = $('#dump-ch');
   sel.innerHTML = '';
-  dsel.querySelectorAll('option:not([value=all])').forEach((o) => o.remove());
+  if (!imported) setDumpChannels(chUi.map((_, ch) => ch));
   for (let ch = 0; ch < n; ch++) {
     sel.add(new Option(`CAN${ch + 1}`, ch));
-    dsel.add(new Option(`CAN${ch + 1}`, ch));
   }
   sel.value = Math.min(settings.txChannel ?? 0, n - 1);
+  $('#catalog-channel').replaceChildren(...Array.from(sel.options, (o) => new Option(o.text, o.value)));
   refreshControls();
 }
 
@@ -133,6 +136,10 @@ function refreshControls() {
   $('#tx-cycle').disabled = !canSend && !cyclicTimer;
   $('#connect').hidden = !!gs;
   $('#disconnect').hidden = !gs;
+  // Both send forms use the same channel.
+  $('#catalog-channel').value = $('#tx-ch').value;
+  $('#catalog-channel').disabled = !!cyclicTimer;
+  catalog.refresh();
 }
 
 function setBadge(ch, state, txerr, rxerr) {
@@ -219,8 +226,17 @@ async function disconnect(gone = false) {
 // ---------- candump ----------
 const MAX_LINES = 5000;
 const MAX_DOM = 1500;
-const lines = [];       // { f, ts }
+const lines = [];
+let imported = null;
+let page = 0;
 let pendingRender = [];
+
+function setDumpChannels(channels) {
+  const select = $('#dump-ch');
+  select.replaceChildren(new Option('all channels', 'all'));
+  for (const ch of channels) select.add(new Option(`CAN${ch + 1}`, ch));
+}
+
 let paused = false;
 let ts0 = null;         // first timestamp (µs) on our clock
 let wall0 = 0;
@@ -251,9 +267,11 @@ function onFrame(f) {
     if (m) setBadge(f.channel, m[1], c?.[1], c?.[2]);
   }
   if (f.overflow) notice(`CAN${f.channel + 1}: the adapter dropped frames (RX overflow).`);
+  transfer?.onFrame(f);
+  track(f);
   lines.push(f);
   if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
-  if (!paused) {
+  if (!paused && !imported) {
     pendingRender.push(f);
     if (pendingRender.length === 1) requestAnimationFrame(flushRender);
   }
@@ -300,6 +318,20 @@ function lineEl(f) {
   const d = document.createElement('div');
   if (cls) d.className = cls;
   d.textContent = text;
+  if (f.dir !== 'err' && !f.rtr) {
+    d.classList.add('inspectable');
+    d.title = 'Open this frame in the DBC editor';
+    d.onclick = () => {
+      if (!window.getSelection().toString()) editFrame(f);
+    };
+    const decoded = interpret(f);
+    if (decoded) {
+      const row = document.createElement('div');
+      row.className = 'decoded';
+      row.textContent = decoded;
+      d.append(row);
+    }
+  }
   return d;
 }
 
@@ -315,8 +347,40 @@ function flushRender() {
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
+function showFilePage() {
+  const { name, matches, frames, skipped, missingDate } = imported;
+  const first = page * MAX_DOM;
+  const slice = matches.slice(first, first + MAX_DOM);
+  const box = $('#dump');
+  box.replaceChildren(...slice.map(lineEl));
+  box.scrollTop = 0;
+  $('#asc-info').textContent = [
+    name, `${slice.length ? first + 1 : 0}–${first + slice.length} of ${matches.length} matching (${frames.length} total)`,
+    skipped && `${skipped} invalid frames skipped`,
+    missingDate && 'No readable date, using file modification time',
+  ].filter(Boolean).join(' · ');
+  $('#asc-prev').disabled = page === 0;
+  $('#asc-next').disabled = first + MAX_DOM >= matches.length;
+}
+
+function setFile(file) {
+  imported = file;
+  if (file) trackAll(file.frames);
+  $('#asc-view').hidden = !file;
+  $('#dump-pause').hidden = $('#dump-clear').hidden = !!file;
+  setDumpChannels(file ? [...new Set(file.frames.map(f => f.channel))].sort((a, b) => a - b) : chUi.map((_, ch) => ch));
+  pendingRender = [];
+  rerender();
+}
+
 function rerender() {
   filterRanges = parseFilter();
+  if (imported) {
+    imported.matches = imported.frames.filter(visible);
+    page = 0;
+    showFilePage();
+    return;
+  }
   const box = $('#dump');
   box.innerHTML = '';
   pendingRender = lines.slice(-MAX_DOM * 2);
@@ -329,8 +393,9 @@ function rerender() {
 }
 
 function saveLog() {
-  const out = lines.filter((f) => f.dir !== 'err' && visible(f)).map((f) => {
-    const t = ((wall0 + f.t) / 1e6).toFixed(6);
+  const startUs = imported ? imported.startMs * 1000 : wall0;
+  const out = (imported?.matches ?? lines.filter(visible)).filter(f => f.dir !== 'err').map((f) => {
+    const t = ((startUs + f.t) / 1e6).toFixed(6);
     const id = f.ext ? hex(f.id, 8) : hex(f.id, 3);
     let body;
     if (f.rtr) body = `${id}#R${f.len}`;
@@ -338,10 +403,14 @@ function saveLog() {
     else body = `${id}#${hexBytes(f.data).replace(/ /g, '')}`;
     return `(${t}) can${f.channel} ${body}${f.dir === 'tx' ? ' T' : ' R'}`;
   });
-  const blob = new Blob([out.join('\n') + '\n'], { type: 'text/plain' });
+  download(out.join('\n') + '\n', 'log');
+}
+
+function download(text, extension) {
+  const blob = new Blob([text], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `canhans-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.log`;
+  a.download = `canhans-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.${extension}`;
   a.click();
   URL.revokeObjectURL(a.href);
 }
@@ -355,7 +424,7 @@ setInterval(async () => {
     $('.counters', el).textContent = `RX ${s.rx} (${s.rxRate}/s) · TX ${s.tx} (${s.txRate}/s)` + (s.err ? ` · ${s.err} err` : '');
     parts.push(`CAN${ch + 1}: ${s.rx} RX, ${s.tx} TX`);
   });
-  $('#dump-stats').textContent = [...parts, `${lines.length} frames buffered`, ...(paused ? ['PAUSED'] : [])].join('  ·  ');
+  $('#dump-stats').textContent = [...parts, `${lines.length} live frames buffered`, ...(paused ? ['PAUSED'] : [])].join('  ·  ');
   if (!gs) return;
   for (let ch = 0; ch < gs.channels.length; ch++) {
     if (!isStarted(ch) || !gs.has(ch, FEATURE.GET_STATE)) continue;
@@ -396,7 +465,11 @@ function buildFrame() {
 
 let sending = false;
 async function sendOnce() {
-  if (!gs || sending) return false;
+  if (!gs) return false;
+  if (sending) {
+    if (transfer) txStatus('A long message is being sent.', true);
+    return false;
+  }
   const ch = +$('#tx-ch').value;
   sending = true;
   try {
@@ -420,6 +493,7 @@ function startCyclic() {
   }, period);
   $('#tx-cycle').textContent = 'Stop cyclic';
   $('#tx-cycle').classList.add('active');
+  refreshControls();
 }
 function stopCyclic() {
   if (cyclicTimer) clearInterval(cyclicTimer);
@@ -465,6 +539,10 @@ $('#disconnect').addEventListener('click', () => disconnect());
 $('#tx-send').addEventListener('click', sendOnce);
 $('#tx-cycle').addEventListener('click', () => (cyclicTimer ? stopCyclic() : startCyclic()));
 $('#tx-ch').addEventListener('change', () => { settings.txChannel = +$('#tx-ch').value; saveSettings(); refreshControls(); });
+$('#catalog-channel').addEventListener('change', () => {
+  $('#tx-ch').value = $('#catalog-channel').value;
+  $('#tx-ch').dispatchEvent(new Event('change'));
+});
 $('#tx-preset').addEventListener('change', (e) => applyPreset(e.target.value));
 ['#tx-id', '#tx-data'].forEach((s) => $(s).addEventListener('input', () => { $('#tx-preset').value = ''; $('#tx-delete').hidden = true; }));
 ['#tx-ext', '#tx-fd', '#tx-brs', '#tx-rtr', '#tx-counter'].forEach((s) => $(s).addEventListener('change', syncTxChecks));
@@ -505,10 +583,121 @@ $('#dump-clear').addEventListener('click', () => {
   rerender();
 });
 $('#dump-save').addEventListener('click', saveLog);
+$('#asc-save').addEventListener('click', () => {
+  const frames = imported?.matches ?? lines.filter(visible);
+  if (!frames.length) return notice('No matching frames to export.');
+  download(writeAsc(frames, imported?.startMs ?? wall0 / 1000), 'asc');
+});
+$('#asc-open').addEventListener('click', () => $('#asc-file').click());
+$('#asc-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = '';
+  try {
+    const log = readAsc(await file.text());
+    log.missingDate = !Number.isFinite(log.startMs);
+    if (log.missingDate) log.startMs = file.lastModified;
+    setFile({ ...log, name: file.name });
+    notice('');
+  } catch (error) {
+    notice(`ASC import failed: ${error.message}`, 'error');
+  }
+});
+$('#asc-prev').addEventListener('click', () => { page--; showFilePage(); });
+$('#asc-next').addEventListener('click', () => { page++; showFilePage(); });
+$('#asc-close').addEventListener('click', () => setFile(null));
 ['#dump-ch', '#dump-tx', '#dump-err', '#dump-ascii'].forEach((s) => $(s).addEventListener('change', rerender));
 $('#dump-filter').addEventListener('input', rerender);
 
 // ---------- start ----------
+function sendState(frame) {
+  const ch = +$('#tx-ch').value, mode = gs?.channels[ch]?.mode ?? 0;
+  let reason = '';
+  if (cyclicTimer) reason = 'Stop cyclic sending first.';
+  else if (!gs) reason = 'Connect the adapter to send.';
+  else if (!isStarted(ch)) reason = 'Start this channel to send.';
+  else if (mode & FEATURE.LISTEN_ONLY) reason = 'This channel is listen only.';
+  else if (frame?.fd && !(mode & FEATURE.FD)) reason = 'Start this channel with CAN FD to send this message.';
+  return { ch, channel: `CAN${ch + 1}`, reason, cyclic: !!cyclicTimer };
+}
+// The long message being sent. It ends early when stopped or when its channel goes away.
+let transfer = null;
+async function sendLong(ch, frame, progress) {
+  const { frames, reply, gap } = frame.split, adapter = gs;
+  const flow = reply && createFlow();
+  let confirm, stopped = false;
+  const active = () => !stopped && gs === adapter && isStarted(ch);
+  transfer = {
+    onFrame(f) {
+      if (f.channel !== ch) return;
+      if (f.dir === 'tx') confirm?.();
+      else if (flow && f.dir === 'rx' && f.id === reply.id && !!f.ext === reply.ext) flow.push(f.data);
+    },
+    stop() { stopped = true; flow?.stop(); confirm?.(); },
+  };
+  try {
+    await sendFrames(frames, {
+      flow, gap, progress,
+      cancelled: () => !active(),
+      async send(data) {
+        // The next frame waits until the adapter reports this one as sent.
+        const sent = new Promise((resolve) => { confirm = () => resolve(true); });
+        await adapter.send(ch, { id: frame.id, ext: frame.ext, fd: frame.fd, brs: frame.brs, rtr: false, data });
+        let timer;
+        const late = new Promise((resolve) => { timer = setTimeout(resolve, 1000); });
+        const ok = await Promise.race([sent, late]);
+        clearTimeout(timer);
+        if (!ok) throw new Error('No node on the bus acknowledges the frames');
+      },
+    });
+  } finally {
+    transfer = null;
+  }
+}
+const catalog = setupCatalog({
+  stop: () => transfer?.stop(),
+  state: sendState,
+  async send(frame, progress) {
+    const { ch, channel, reason } = sendState(frame);
+    if (reason) throw new Error(reason);
+    if (sending) throw new Error('Another frame is being sent.');
+    sending = true;
+    try {
+      if (frame.split) await sendLong(ch, frame, progress);
+      else await gs.send(ch, frame);
+      const parts = frame.split ? ` in ${frame.split.frames.length} frames` : '';
+      return `Sent 0x${hex(frame.id, frame.ext ? 8 : 3)}${parts} on ${channel} at ${new Date().toLocaleTimeString()}`;
+    } finally {
+      sending = false;
+    }
+  },
+  prepare(frame) {
+    $('#tx-preset').value = '';
+    $('#tx-delete').hidden = true;
+    $('#tx-id').value = hex(frame.id, frame.ext ? 8 : 3);
+    $('#tx-data').value = hexBytes(frame.data);
+    $('#tx-ext').checked = frame.ext;
+    $('#tx-fd').checked = frame.fd;
+    $('#tx-brs').checked = frame.brs;
+    $('#tx-rtr').checked = $('#tx-counter').checked = false;
+    counter = 0;
+    syncTxChecks();
+    txStatus('Copied from the DBC');
+    $('.send').scrollIntoView({ block: 'center' });
+    $('#tx-data').focus({ preventScroll: true });
+  },
+});
+const { interpret, editFrame, track, trackAll } = setupDecoder({
+  catalog,
+  history: () => ({ recent: lines, file: imported?.frames ?? [] }),
+  refresh: () => imported ? showFilePage() : rerender(),
+  example: text => {
+    const log = readAsc(text);
+    $('#dump-filter').value = '';
+    $('#dump-tx').checked = true;
+    setFile({ ...log, name: 'demo.asc' });
+  },
+});
 fillPresets();
 $('#tx-preset').value = 0;
 applyPreset(0);
