@@ -40,8 +40,12 @@ Open a DBC or choose **Try example**. **Send from this DBC** lists every functio
 code, signal or value label. Pick one, choose labels or enter values in their unit, and check the bytes and the decoded
 preview. Function codes and all lengths, including those of enclosing functions, are filled in for you.
 **Send once** sends on the selected channel, which has to be started. **Use in Send** copies the frame to the Send
-panel, for cyclic sending or a preset. CAN FD messages need a channel with CAN FD. Messages split across several
-frames (ISO-TP) can be previewed but not sent yet.
+panel, for cyclic sending or a preset. CAN FD messages need a channel with CAN FD.
+
+Messages that do not fit into one frame are split with ISO-TP and sent one after the other, with a progress display and **Stop**.
+Enter the **Reply ID** on which the receiver answers: it then sets block size and pace (flow control), as most devices
+require. Without a reply ID nothing is awaited and the frames follow with the chosen **Gap**, for example to watch the
+message on the other channel. Both are remembered per CAN ID in the browser. Unused bytes of a frame are filled with `CC`.
 
 ### Fixed signals
 
@@ -119,8 +123,8 @@ ISO-TP (ISO 15765-2, normal addressing). **Advanced** under the message name use
 64 bytes are set to CAN FD unless they are marked as split.
 
 The analyzer joins the frames and decodes the message at its last frame. Earlier frames show the progress, and a gap is reported.
-Clicking any of them opens the joined data in the editor. The analyzer does not send long messages or
-flow control frames. DBC files keep the full length. A `CANhans_ISOTP_v1` comment marks the messages that are split.
+Clicking any of them opens the joined data in the editor. The analyzer only listens here: it does not
+answer incoming long messages with flow control frames. DBC files keep the full length. A `CANhans_ISOTP_v1` comment marks the messages that are split.
 
 ### File compatibility
 
@@ -195,7 +199,7 @@ Then open `http://localhost:8000`.
 | `dbc.js`, `decoder.js` | DBC codec and analyzer integration |
 | `encode.js`, `catalog.js` | build message data from values, and the list to send from a DBC |
 | `editor.html`, `editor.css`, `editor.js` | Standalone DBC editor |
-| `isotp.js` | Joins long messages from their CAN frames |
+| `isotp.js` | splits, sends and joins long messages (ISO-TP) |
 | `asc.js` | Vector ASC reader and writer |
 | `app.js`, `index.html`, `style.css` | the page; no build step, no dependencies |
 | `tools/webusb_selftest.mjs` | runs `gs_usb.js` against a real adapter through node-usb's WebUSB implementation |
@@ -208,6 +212,6 @@ cd tools && npm install --no-save usb@2 && node webusb_selftest.mjs
 ```
 
 With a cable between the two CAN ports it sends classic, 29-bit, remote and CAN FD (12 and 64 bytes, with and
-without bitrate switch) frames in both directions and a 1000-frame FD burst, and checks that everything arrives
+without bitrate switch) frames in both directions, a 1000-frame FD burst and ISO-TP messages up to 4095 bytes with flow control, and checks that everything arrives
 intact and in order. Without a cable it falls back to the adapter's internal loopback mode. On Linux it needs
 the udev rule above; it detaches the `gs_usb` driver for the test, and the kernel binds it again afterwards.

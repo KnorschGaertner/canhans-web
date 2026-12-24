@@ -88,6 +88,13 @@
             <code id="catalog-bytes"></code>
             <div id="catalog-decoded"></div>
           </div>
+          <div class="row catalog-split" id="catalog-split" hidden>
+            <label title="The receiver answers on this ID and sets the pace (flow control). Most devices need it.">Reply ID (hex)
+              <input id="catalog-reply" placeholder="Do not wait" spellcheck="false" autocomplete="off"></label>
+            <label title="Pause between two frames when no reply ID is set">Gap (ms)
+              <input id="catalog-gap" type="number" min="0" max="1000" step="any" value="1"></label>
+            <span class="small muted"><span id="catalog-count-frames"></span><br>With a reply ID, the receiver sets the pace. Without one, all frames are sent with this gap.</span>
+          </div>
           <div class="row catalog-actions">
             <select id="catalog-channel" aria-label="Channel"></select>
             <label class="check"><input type="checkbox" id="catalog-brs" checked> Bitrate switch</label>

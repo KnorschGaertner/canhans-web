@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAssembler, frameCount } from '../isotp.js';
+import { createAssembler, createFlow, frameCount, sendFrames, splitMessage } from '../isotp.js';
 
 const frame = (bytes, rest = {}) => ({ channel: 0, dir: 'rx', id: 0x123, ext: false, data: Uint8Array.from(bytes), ...rest });
 const payload = n => Uint8Array.from({ length: n }, (_, i) => i * 7 + 1);
@@ -47,4 +47,59 @@ test('reports gaps, restarts, and keeps channels, directions and IDs apart', () 
 test('frame counts for classic CAN and CAN FD', () => {
   assert.deepEqual([1, 7, 8, 13, 14, 20, 4095].map(n => frameCount(n, false)), [1, 1, 2, 2, 3, 3, 586]);
   assert.deepEqual([62, 63, 125, 126, 4095].map(n => frameCount(n, true)), [1, 2, 2, 3, 66]);
+});
+
+test('split messages have valid frame sizes and join again', () => {
+  for (const fd of [false, true]) for (let size = 1; size <= 4095; size += size < 200 ? 1 : 97) {
+    const frames = splitMessage(payload(size), fd), joined = createAssembler();
+    assert.equal(frames.length, frameCount(size, fd));
+    assert.ok(frames.every(f => fd ? [8, 12, 16, 20, 24, 32, 48, 64].includes(f.length) : f.length === 8));
+    const results = frames.map(f => joined.push(frame(f)));
+    assert.ok(results.at(-1).done);
+    assert.deepEqual(results.at(-1).transfer.data, payload(size));
+  }
+  assert.deepEqual([...splitMessage(Uint8Array.of(1, 2))[0]], [2, 1, 2, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc]);
+  for (const size of [0, 4096]) assert.throws(() => splitMessage(new Uint8Array(size)), /1 to 4095/);
+});
+
+// Sends to a receiver that answers with the given flow control frames, one per request.
+async function transmit(size, answers, options = {}) {
+  const frames = splitMessage(payload(size)), sent = [], times = [], flow = createFlow(60);
+  const run = sendFrames(frames, { flow, ...options, async send(data) {
+    sent.push(data);
+    times.push(performance.now());
+    const answer = answers(sent.length);
+    // Answers come before or after the own frame is confirmed.
+    for (const [i, a] of (answer ?? []).entries()) i ? setTimeout(() => flow.push(Uint8Array.from(a)), 5 * i) : flow.push(Uint8Array.from(a));
+    await null;
+  } });
+  await run;
+  return { sent, frames, times };
+}
+test('flow control sets block size and pace, and may ask to wait', async () => {
+  const asked = [];
+  const { sent, frames, times } = await transmit(60, n => {
+    if (n !== 1 && (n - 1) % 3) return;
+    asked.push(n);
+    return n === 4 ? [[0x31, 0, 0], [0x31, 0, 0], [0x30, 3, 10]] : [[0x30, 3, 10]];
+  });
+  assert.deepEqual(sent, frames);
+  assert.deepEqual(asked, [1, 4, 7]);
+  for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= 9.9, 'Too fast: ' + (times[i] - times[i - 1]));
+  // Microseconds, reserved values, and a block of one.
+  const short = await transmit(20, () => [[0x30, 1, 0xf5]]);
+  assert.ok(short.times[2] - short.times[1] >= 0.5);
+  const slow = await transmit(14, () => [[0x30, 0, 0x90]]);
+  assert.ok(slow.times[1] - slow.times[0] >= 126);
+});
+test('sending stops on refusal, silence and request', async () => {
+  await assert.rejects(transmit(20, () => [[0x32, 0, 0]]), /too long for the receiver/);
+  await assert.rejects(transmit(20, () => [[0x35, 0, 0]]), /invalid answer/);
+  await assert.rejects(transmit(20, () => null), /No answer/);
+  await assert.rejects(transmit(20, () => [[0x02, 0x7e, 0]]), /No answer/);
+  let count = 0;
+  await assert.rejects(transmit(200, () => null, { flow: null, gap: 2, progress: n => { count = n; }, cancelled: () => count === 5 }), /Stopped/);
+  assert.equal(count, 5);
+  const { times } = await transmit(20, () => null, { flow: null, gap: 3 });
+  assert.ok(times[1] - times[0] >= 2.9);
 });

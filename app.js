@@ -1,5 +1,6 @@
 import { setupDecoder } from './decoder.js';
 import { setupCatalog } from './catalog.js';
+import { createFlow, sendFrames } from './isotp.js';
 import { readAsc, writeAsc } from './asc.js';
 import { GsUsb, FEATURE, VID, PID, lenToDlc, dlcToLen } from './gs_usb.js';
 
@@ -266,6 +267,7 @@ function onFrame(f) {
     if (m) setBadge(f.channel, m[1], c?.[1], c?.[2]);
   }
   if (f.overflow) notice(`CAN${f.channel + 1}: the adapter dropped frames (RX overflow).`);
+  transfer?.onFrame(f);
   track(f);
   lines.push(f);
   if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
@@ -463,7 +465,11 @@ function buildFrame() {
 
 let sending = false;
 async function sendOnce() {
-  if (!gs || sending) return false;
+  if (!gs) return false;
+  if (sending) {
+    if (transfer) txStatus('A long message is being sent.', true);
+    return false;
+  }
   const ch = +$('#tx-ch').value;
   sending = true;
   try {
@@ -614,16 +620,53 @@ function sendState(frame) {
   else if (frame?.fd && !(mode & FEATURE.FD)) reason = 'Start this channel with CAN FD to send this message.';
   return { ch, channel: `CAN${ch + 1}`, reason, cyclic: !!cyclicTimer };
 }
+// The long message being sent. It ends early when stopped or when its channel goes away.
+let transfer = null;
+async function sendLong(ch, frame, progress) {
+  const { frames, reply, gap } = frame.split, adapter = gs;
+  const flow = reply && createFlow();
+  let confirm, stopped = false;
+  const active = () => !stopped && gs === adapter && isStarted(ch);
+  transfer = {
+    onFrame(f) {
+      if (f.channel !== ch) return;
+      if (f.dir === 'tx') confirm?.();
+      else if (flow && f.dir === 'rx' && f.id === reply.id && !!f.ext === reply.ext) flow.push(f.data);
+    },
+    stop() { stopped = true; flow?.stop(); confirm?.(); },
+  };
+  try {
+    await sendFrames(frames, {
+      flow, gap, progress,
+      cancelled: () => !active(),
+      async send(data) {
+        // The next frame waits until the adapter reports this one as sent.
+        const sent = new Promise((resolve) => { confirm = () => resolve(true); });
+        await adapter.send(ch, { id: frame.id, ext: frame.ext, fd: frame.fd, brs: frame.brs, rtr: false, data });
+        let timer;
+        const late = new Promise((resolve) => { timer = setTimeout(resolve, 1000); });
+        const ok = await Promise.race([sent, late]);
+        clearTimeout(timer);
+        if (!ok) throw new Error('No node on the bus acknowledges the frames');
+      },
+    });
+  } finally {
+    transfer = null;
+  }
+}
 const catalog = setupCatalog({
+  stop: () => transfer?.stop(),
   state: sendState,
-  async send(frame) {
+  async send(frame, progress) {
     const { ch, channel, reason } = sendState(frame);
     if (reason) throw new Error(reason);
     if (sending) throw new Error('Another frame is being sent.');
     sending = true;
     try {
-      await gs.send(ch, frame);
-      return `Sent 0x${hex(frame.id, frame.ext ? 8 : 3)} on ${channel} at ${new Date().toLocaleTimeString()}`;
+      if (frame.split) await sendLong(ch, frame, progress);
+      else await gs.send(ch, frame);
+      const parts = frame.split ? ` in ${frame.split.frames.length} frames` : '';
+      return `Sent 0x${hex(frame.id, frame.ext ? 8 : 3)}${parts} on ${channel} at ${new Date().toLocaleTimeString()}`;
     } finally {
       sending = false;
     }

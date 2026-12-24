@@ -643,7 +643,17 @@ const adapter = `(() => {
       const v = new DataView(buffer.slice(0));
       sent.push({ id: v.getUint32(4, true), dlc: v.getUint8(8), ch: v.getUint8(9), flags: v.getUint8(10),
         data: [...new Uint8Array(v.buffer, 12)].map(b => b.toString(16).padStart(2, '0')).join('') });
+      if (window.silent) return { status: 'ok' };
       push({ status: 'ok', data: v });
+      // A receiver on ID 7E8 answers first frames, asking for blocks of four.
+      const kind = v.getUint8(12) >> 4;
+      if (window.receiver && (kind === 1 || (kind === 2 && !((sent.length - receiver) % 4)))) {
+        if (kind === 1) window.receiver = sent.length;
+        const answer = new DataView(new ArrayBuffer(20));
+        answer.setUint32(0, 0xffffffff, true); answer.setUint32(4, 0x7e8, true); answer.setUint8(8, 3); answer.setUint8(9, v.getUint8(9));
+        [0x30, 4, 1].forEach((b, i) => answer.setUint8(12 + i, b));
+        push({ status: 'ok', data: answer });
+      }
       return { status: 'ok' };
     },
     transferIn: () => new Promise(r => ready.length ? r(ready.shift()) : waiting.push(r)) };
@@ -726,11 +736,50 @@ test('the catalog finds functions, computes the bytes and sends them', async () 
     assert.deepEqual([view.send, view.prepare, view.hint], [false, false, 'Stop cyclic sending first.']);
     assert.equal(await run(`document.getElementById('tx-cycle').click(); return sent[3].data`), second.data);
 
-    // Other functions keep what was typed. Long messages show their bytes but cannot be sent.
-    await run(`find('snapshot')`);
+    // Long messages go out in several frames, paced by the receiver.
+    await run(`find('snapshot'); set('Temperature', '21,5'); set('Humidity', '45'); set('Status', '2')`);
     view = await run('return see()');
-    assert.match(view.hint, /ISO-TP/);
-    assert.deepEqual([view.send, view.prepare], [false, false]);
+    assert.deepEqual([view.send, await run(`return cat('prepare').hidden`)], [true, true]);
+    assert.equal(await run(`return cat('count-frames').textContent`), '20 bytes in 3 classic CAN frames');
+    const option = (id, value) => run(`cat('${id}').value = '${value}'; cat('${id}').dispatchEvent(new Event('input', { bubbles: true }))`);
+    const start = `sent.length = 0; cat('send').click(); await wait(() => cat('send').textContent !== 'Stop'); return [cat('feedback').textContent, sent.map(f => f.data)]`;
+    const long = ['10140001001000d7', '212d000000000000', '2200000000000002'];
+    let [feedback, data] = await run(start);
+    assert.match(feedback, /^Sent 0x559 in 3 frames on CAN1/);
+    assert.deepEqual(data.map(d => d.slice(0, 16)), long);
+    await option('reply', '7E8');
+    assert.equal(await run(`return cat('gap').disabled`), true);
+    [feedback, data] = await run('window.receiver = 1;' + start);
+    assert.match(feedback, /^Sent 0x559 in 3 frames/);
+    assert.deepEqual(data.map(d => d.slice(0, 16)), long);
+    await run(`await wait(() => [...document.querySelectorAll('.decoded')].some(d => /Temperature=21.5 degC .*Humidity=45/.test(d.textContent)))`);
+    await run(`set('Payload length', 90)`);
+    [feedback, data] = await run(start);
+    assert.match(feedback, /in 14 frames/);
+    // No answer, no acknowledgement and Stop end it with a reason.
+    [feedback, data] = await run('window.receiver = 0;' + start);
+    assert.deepEqual([feedback, data.length], ['No answer from the receiver', 1]);
+    await option('reply', 'xyz');
+    assert.match((await run('return see()')).decoded, /hexadecimal CAN ID/);
+    await option('reply', '559');
+    assert.match((await run('return see()')).decoded, /another CAN ID/);
+    await option('reply', '');
+    [feedback] = await run('window.silent = true;' + start);
+    assert.equal(feedback, 'No node on the bus acknowledges the frames');
+    await option('gap', '300');
+    await run(`window.silent = false; sent.length = 0; cat('send').click(); await wait(() => sent.length === 2)`);
+    assert.equal(await run(`return cat('send').textContent`), 'Stop');
+    if (process.env.SHOTS) {
+      await run(`cat('panel').scrollIntoView(); scrollBy(0, -80)`);
+      await writeFile(join(process.env.SHOTS, 'split.png'), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+    }
+    await run(`cat('send').click(); await wait(() => cat('send').textContent !== 'Stop')`);
+    assert.equal((await run('return see()')).feedback, 'Stopped');
+    assert.ok(await run('return sent.length') < 5);
+    // The choice is remembered per message.
+    await run(`find('climate'); find('snapshot')`);
+    assert.equal(await run(`return cat('gap').value`), '300');
+    await run(`set('Payload length', 16)`);
     await run(`set('Temperature', '21,5')`);
     assert.match((await run('return see()')).bytes, /^00 01 00 10 00 D7 /);
     await run(`set('Temperature', '21.55')`);

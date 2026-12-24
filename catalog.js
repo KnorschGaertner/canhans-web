@@ -1,8 +1,13 @@
 // Lists every function and message of the loaded DBC and sends them with entered values.
 import { decode, fieldSignal, headerSize, hasCode, hasLength, hex, isSegmented, sizeOfField } from './dbc.js';
 import { encodeFunction, pack, toRaw } from './encode.js';
+import { splitMessage } from './isotp.js';
 import { dlcToLen, lenToDlc } from './gs_usb.js';
 
+const replyKey = 'canhans.replies';
+function readReplies() {
+  try { return JSON.parse(localStorage.getItem(replyKey)) ?? {}; } catch { return {}; }
+}
 const $ = id => document.getElementById('catalog-' + id);
 const codeText = (n, width = 3) => '0x' + hex(n).padStart(width, '0');
 const bytesText = data => Array.from(data, b => hex(b).padStart(2, '0')).join(' ');
@@ -158,7 +163,9 @@ function functionInputs(panel, { m, path, codes, fields }, tokens) {
       if (f.index + sizeOfField(f) > count) throw new Error('The payload ends inside ' + f.name);
       named(f.name, () => write(payload));
     }
-    return encodeFunction(m, path, sent, payload);
+    const data = encodeFunction(m, path, sent, payload);
+    // A split message has its own length and needs no padding behind the payload.
+    return isSegmented(m) ? data.subarray(0, m.size - free + count) : data;
   };
 }
 const casesOf = s => s.ranges ?? (/^m\d+$/.test(s.mux) ? [[+s.mux.slice(1), +s.mux.slice(1)]] : null);
@@ -186,20 +193,38 @@ function signalInputs(panel, { m }) {
   };
 }
 
-// state tells why sending is not possible, send and prepare receive a complete frame.
-export function setupCatalog({ state, send, prepare }) {
+// state tells why sending is not possible. send and prepare receive a complete frame. A frame with
+// split holds the data of a whole message, which goes out in several frames with these options.
+export function setupCatalog({ state, send, stop, prepare }) {
   const list = $('list'), search = $('search'), panel = $('fields');
   let entries = [], selected, build, frame, busy = false;
+  const replies = readReplies();
   const tokensOf = text => text.toLowerCase().split(/\s+/).map(normalized).filter(Boolean);
   const controls = () => [...panel.querySelectorAll('input, select')];
 
   function refresh() {
     const { reason, cyclic, channel } = state(frame);
     const long = selected && isSegmented(selected.m);
-    $('send').disabled = busy || !frame || long || !!reason;
+    const stopping = busy && !!busy.split;
+    $('send').disabled = !stopping && (!!busy || !frame || !!reason);
+    $('send').textContent = stopping ? 'Stop' : 'Send once on ' + channel;
+    $('prepare').hidden = long;
     $('prepare').disabled = !frame || long || cyclic;
-    $('send').textContent = 'Send once on ' + channel;
-    $('hint').textContent = long ? 'Messages split across several frames (ISO-TP) cannot be sent yet.' : reason;
+    $('hint').textContent = stopping ? '' : reason;
+    $('split').hidden = !long;
+    $('gap').disabled = !!$('reply').value.trim();
+  }
+  // The CAN ID that answers and the gap belong to a message and are remembered in this browser.
+  function splitOptions(m) {
+    const text = $('reply').value.trim().replace(/^0x/i, ''), gap = $('gap').valueAsNumber;
+    if (!text) {
+      if (!(gap >= 0 && gap <= 1000)) throw new Error('The gap must be 0 to 1000 ms');
+      return { gap };
+    }
+    const id = parseInt(text, 16), ext = !!m.ext || id > 0x7ff;
+    if (!/^[\da-f]{1,8}$/i.test(text) || id > 0x1fffffff) throw new Error('Enter the reply ID as a hexadecimal CAN ID');
+    if (id === m.id && ext === !!m.ext) throw new Error('The reply needs another CAN ID than the message');
+    return { reply: { id, ext } };
   }
   function preview() {
     frame = null;
@@ -215,7 +240,10 @@ export function setupCatalog({ state, send, prepare }) {
         data = padded;
       }
       frame = { id: m.id, ext: !!m.ext, fd, brs: fd && $('brs').checked, rtr: false, data };
+      if (isSegmented(m)) frame.split = { frames: splitMessage(data, fd), ...splitOptions(m) };
       $('bytes').textContent = bytesText(data);
+      const count = frame.split?.frames.length;
+      $('count-frames').textContent = count ? data.length + ' bytes in ' + count + (fd ? ' CAN FD' : ' classic CAN') + (count === 1 ? ' frame' : ' frames') : '';
       $('decoded').textContent = decode(m, data);
     } catch (e) {
       $('bytes').textContent = '';
@@ -237,6 +265,9 @@ export function setupCatalog({ state, send, prepare }) {
     $('meta').textContent = [id + ' ' + m.name, ...path.map((fn, i) => (codes[i] + ' ' + fn.name).trim())].join(' › ') +
       ' · ' + m.size + ' bytes' + (fd ? ' · CAN FD' : '');
     $('brs').parentElement.hidden = !fd;
+    const saved = replies[id] ?? {};
+    $('reply').value = saved.reply ?? '';
+    $('gap').value = saved.gap ?? 1;
     build = (m.functions ? functionInputs : signalInputs)(panel, entry, tokensOf(search.value));
     entry.draft?.forEach((value, i) => {
       const control = controls()[i];
@@ -277,15 +308,28 @@ export function setupCatalog({ state, send, prepare }) {
   }
   panel.oninput = preview;
   $('brs').onchange = preview;
+  $('split').oninput = () => {
+    replies[selected.id] = { reply: $('reply').value.trim(), gap: $('gap').value };
+    localStorage.setItem(replyKey, JSON.stringify(replies));
+    preview();
+  };
   search.oninput = draw;
   $('prepare').onclick = () => { if (frame) prepare(frame); };
   $('send').onclick = async () => {
-    if (!frame || busy) return;
-    const current = frame;
-    let text, failed = false;
-    busy = true;
+    if (busy) return stop();
+    if (!frame) return;
+    const current = frame, count = current.split?.frames.length;
+    let text, failed = false, shown = 0;
+    busy = current;
+    $('feedback').textContent = '';
+    $('feedback').classList.remove('issue');
     refresh();
-    try { text = await send(current); } catch (e) { text = e.message; failed = true; }
+    const progress = n => {
+      if (current !== frame || (n < count && performance.now() - shown < 100)) return;
+      shown = performance.now();
+      $('feedback').textContent = n + ' of ' + count + ' frames';
+    };
+    try { text = await send(current, progress); } catch (e) { text = e.message; failed = true; }
     busy = false;
     refresh();
     // Values changed meanwhile belong to another frame.

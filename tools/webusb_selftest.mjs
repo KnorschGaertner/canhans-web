@@ -6,10 +6,11 @@
 // Linux: needs read/write access to the USB device (udev rule for 1209:ca01, see README). The gs_usb
 // kernel driver is detached for the test; the kernel binds it again when the test exits.
 // With a cable between the two DE-9 ports it tests CAN1 <-> CAN2 (classic, extended, remote, FD 12/64
-// bytes, a 1000-frame FD burst); without one it falls back to the internal loopback mode.
+// bytes, a 1000-frame FD burst, ISO-TP messages up to 4095 bytes with flow control); without one it falls back to the internal loopback mode.
 import usbPkg from 'usb';
 const { WebUSB, findByIds } = usbPkg;
 import { GsUsb, FEATURE, VID, PID } from '../gs_usb.js';
+import { createAssembler, createFlow, sendFrames, splitMessage } from '../isotp.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const raw = findByIds(VID, PID);
@@ -94,6 +95,45 @@ try {
     const rx = frames.filter((f) => f.dir === 'rx' && f.channel === 1);
     const inOrder = rx.every((f, i) => f.data[0] === (i & 0xff));
     check(rx.length === N && inOrder, `burst CAN1 -> CAN2: ${rx.length}/${N} FD64 frames in order, ${((Date.now() - start) / 1000).toFixed(2)} s`);
+    // Long messages: the other channel answers with flow control like a device would.
+    const usual = gs.onFrame;
+    for (const { from, to, size, fd, block, st, reply } of [
+      { from: 0, to: 1, size: 20, block: 0, st: 0, reply: true }, { from: 1, to: 0, size: 100, block: 4, st: 5, reply: true },
+      { from: 0, to: 1, size: 4095, block: 8, st: 0, reply: true }, { from: 0, to: 1, size: 4095, fd: true, block: 0, st: 0, reply: true },
+      { from: 1, to: 0, size: 300, fd: true, block: 1, st: 0xf5, reply: true }, { from: 0, to: 1, size: 1000 },
+    ]) {
+      const message = Uint8Array.from({ length: size }, (_, i) => (i * 13 + size) & 255), joined = createAssembler();
+      const flow = reply && createFlow(), stamps = [];
+      let result, confirm, since = 0;
+      gs.onFrame = (f) => {
+        if (f.dir === 'tx' && f.channel === from) confirm?.();
+        if (f.dir !== 'rx') return;
+        if (f.channel === from && f.id === 0x7e8) flow?.push(f.data);
+        if (f.channel !== to || f.id !== 0x7e0) return;
+        result = joined.push(f);
+        const kind = f.data[0] >> 4;
+        if (kind === 2) { stamps.push(f.timestampUs); since++; }
+        if (reply && !result?.done && (kind === 1 || (block && since === block))) {
+          since = 0;
+          gs.send(to, { id: 0x7e8, data: Uint8Array.of(0x30, block, st, 0, 0, 0, 0, 0) });
+        }
+      };
+      const start = performance.now();
+      await sendFrames(splitMessage(message, fd), { flow, gap: 1, send: async (data) => {
+        const sent = new Promise((resolve, reject) => { confirm = resolve; setTimeout(reject, 1000, new Error('not confirmed')); });
+        await gs.send(from, { id: 0x7e0, fd, brs: fd, data });
+        await sent;
+      } });
+      const ms = performance.now() - start;
+      await sleep(50);
+      const gaps = stamps.slice(1).map((t, i) => t - stamps[i]), least = Math.min(...gaps);
+      const needed = !reply ? 1000 : st > 0x7f ? (st - 0xf0) * 100 : st * 1000;
+      check(result?.done && Buffer.compare(Buffer.from(result.transfer.data), Buffer.from(message)) === 0,
+        `ISO-TP CAN${from + 1} -> CAN${to + 1}: ${size} bytes ${fd ? 'FD' : 'classic'}, block ${block ?? '-'}, ${ms.toFixed(0)} ms`);
+      // Without hardware timestamps there is nothing to measure.
+      if (stamps.length > 1 && stamps[0] !== null) check(least >= needed - 50, `  shortest gap ${least} us, asked for ${needed} us`);
+    }
+    gs.onFrame = usual;
     console.log('state after burst:', JSON.stringify(await gs.getState(0)), JSON.stringify(await gs.getState(1)));
   }
   await gs.identify(0, true); await sleep(300); await gs.identify(0, false);
