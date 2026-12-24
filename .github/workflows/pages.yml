@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Collect site files
-        run: mkdir _site && cp index.html app.js asc.js dbc.js decoder.js editor.html editor.css editor.js gs_usb.js isotp.js style.css demo.asc demo.dbc _site/
+        run: mkdir _site && cp index.html app.js asc.js catalog.js dbc.js decoder.js encode.js editor.html editor.css editor.js gs_usb.js isotp.js style.css demo.asc demo.dbc _site/
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

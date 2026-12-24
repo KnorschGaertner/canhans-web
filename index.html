@@ -73,6 +73,32 @@
       <span class="muted small" id="dbc-status">No database loaded</span>
     </div>
     <div id="dbc-error" role="alert"></div>
+    <details id="catalog-panel" open hidden>
+      <summary>Send from this DBC <span class="badge" id="catalog-count"></span></summary>
+      <div class="catalog-body">
+        <div class="catalog-nav">
+          <input id="catalog-search" type="search" aria-label="Search functions and signals" placeholder="Search name, ID, code, signal or value" spellcheck="false">
+          <nav id="catalog-list" aria-label="Functions and messages"></nav>
+        </div>
+        <section id="catalog-detail" hidden>
+          <h2 id="catalog-title"></h2>
+          <div id="catalog-meta" class="muted small"></div>
+          <div id="catalog-fields"></div>
+          <div class="catalog-preview">
+            <code id="catalog-bytes"></code>
+            <div id="catalog-decoded"></div>
+          </div>
+          <div class="row catalog-actions">
+            <select id="catalog-channel" aria-label="Channel"></select>
+            <label class="check"><input type="checkbox" id="catalog-brs" checked> Bitrate switch</label>
+            <button id="catalog-send" class="primary" disabled>Send once</button>
+            <button id="catalog-prepare" disabled title="Copy this frame to the Send panel, for cyclic sending or presets">Use in Send ↑</button>
+            <span id="catalog-hint" class="small muted"></span>
+          </div>
+          <div id="catalog-feedback" class="small" role="status"></div>
+        </section>
+      </div>
+    </details>
   </section>
 
   <section class="card dump">

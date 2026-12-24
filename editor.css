@@ -24,6 +24,7 @@ input:invalid { border-color: var(--accent); }
 .row label { flex: 1 1 100px; }
 .row label.long { flex: 2 1 160px; }
 .row label.check { flex: 0 0 auto; padding-bottom: 8px; }
+.tools label.check { flex-direction: row; align-items: center; padding-bottom: 0; margin-right: 4px; }
 main { grid-template-columns: 290px minmax(0, 1fr); gap: 18px; padding-block: 20px; align-items: start; }
 .card { padding: 16px 18px; box-shadow: 0 2px 3px #20150203; }
 aside { position: sticky; top: 80px; }
@@ -56,8 +57,28 @@ button small, button code { font-size: 12px; color: var(--muted); }
 .link { margin: 16px 0 0 -7px; color: var(--accent); }
 #workspace { min-width: 0; }
 #dbc-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-#dbc-error:not(:empty) { position: sticky; top: 64px; z-index: 1; background: var(--tint); padding: 10px; border-radius: 6px; margin: 0 0 12px; }
+/* One bar: symbol, message, and the way to the error at the right end */
+#dbc-error:not(:empty) {
+  position: sticky; top: 64px; z-index: 1; display: flex; align-items: center; gap: 10px; min-height: 46px; margin: 0 0 12px; padding: 7px 8px 7px 12px;
+  overflow-wrap: anywhere; color: var(--text); background: var(--tint); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  border-left: 4px solid var(--accent); border-radius: 8px; box-shadow: 0 4px 14px #0000001a;
+}
+#dbc-error:not(:empty)::before {
+  content: "!"; flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: #fff; font: 700 13px/20px var(--mono); text-align: center;
+}
+/* The symbol is not part of the message text */
+#dbc-error-show { flex: none; margin-left: auto; padding: 5px 12px; color: var(--accent); border-color: var(--accent); background: var(--card); font-weight: 600; }
+#dbc-error-show:hover { color: #fff; background: var(--accent); }
+#dbc-error-show::after { content: "Show →"; }
+.wrong { border-color: var(--accent) !important; outline: 2px solid var(--accent) !important; outline-offset: 1px; background: var(--tint) !important; animation: wrong .55s ease-out 3; }
+@keyframes wrong { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 65%, transparent); } to { box-shadow: 0 0 0 14px transparent; } }
+@media (prefers-reduced-motion: reduce) { .wrong { animation: none; } }
 .message-title code { font-weight: 650; font-size: 14px; background: var(--soft); padding: 4px 8px; border-radius: 5px; }
+button.message-title { max-width: calc(100% + 6px); margin: -4px 0 -4px -6px; padding: 4px 6px; border-color: transparent; background: none; text-align: left; white-space: normal; }
+button.message-title:hover, button.message-title[aria-expanded=true] { border-color: var(--line); }
+.message-title strong { font-size: 19px; font-weight: 650; white-space: normal; overflow-wrap: anywhere; }
+button.message-title code { color: var(--text); }
+.message-title .muted { font-size: 14px; font-weight: 400; }
 .message-title h2 { font-size: 19px; overflow-wrap: anywhere; }
 .tabs { display: flex; background: var(--bg); padding: 3px; border-radius: 8px; }
 .tabs button { border-color: transparent; color: var(--muted); padding: 5px 10px; background: transparent; }

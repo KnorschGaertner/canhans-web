@@ -3,7 +3,7 @@ import { createAssembler } from './isotp.js';
 
 const $ = id => document.getElementById('dbc-' + id);
 
-export function setupDecoder({ refresh, example, history }) {
+export function setupDecoder({ refresh, example, history, catalog }) {
   let active = new Map(), filename = '';
   const editors = new WeakMap();
   // Which part of a long message a frame carries. Live frames arrive one by one.
@@ -28,6 +28,7 @@ export function setupDecoder({ refresh, example, history }) {
     const { recent, file } = history();
     live = trackAll(recent);
     trackAll(file);
+    catalog.install(messages);
     $('enabled').checked = true;
     $('status').textContent = name + ' · ' + messages.length + ' messages';
     $('error').textContent = '';

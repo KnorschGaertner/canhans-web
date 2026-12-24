@@ -247,10 +247,25 @@ test('long messages keep their size and stay free of transport details', () => {
   bytes[4006] = 7;
   assert.match(decode(copy, bytes), /Leaf=Seven/);
   assert.throws(() => validate([{ ...m, size: 4096 }]), /0–4095/);
-  const short = { ...nestedMessage(1, 20), segmented: true };
-  assert.equal(readDbc(writeDbc([short]))[0].segmented, true);
-  assert.doesNotMatch(writeDbc([short]), /VFrameFormat/);
-  assert.equal(readDbc(writeDbc([nestedMessage(1, 20)]))[0].segmented, undefined);
+});
+
+test('only the CAN FD choice decides between one frame and a split message', () => {
+  const again = (size, rest) => {
+    const text = writeDbc([{ ...nestedMessage(1, size), ...rest }]), [copy] = readDbc(text);
+    assert.equal(writeDbc([copy]), text);
+    return [!!copy.fd, isSegmented(copy), !!copy.segmented];
+  };
+  assert.deepEqual(again(8), [false, false, false]);
+  assert.deepEqual(again(9), [false, true, false]);
+  assert.deepEqual(again(100), [false, true, false]);
+  assert.deepEqual(again(8, { fd: true }), [true, false, false]);
+  assert.deepEqual(again(64, { fd: true }), [true, false, false]);
+  assert.deepEqual(again(65, { fd: true }), [true, true, false]);
+  assert.deepEqual(again(8, { segmented: true }), [false, true, true]);
+  assert.deepEqual(again(20, { fd: true, segmented: true }), [true, true, true]);
+  // Files without the attribute can only mean CAN FD for 9 to 64 bytes.
+  const plain = readDbc('BO_ 5 M: 12 X\n SG_ S : 0|8@1+ (1,0) [0|0] "" X\n')[0];
+  assert.deepEqual([plain.fd, isSegmented(plain)], [true, false]);
 });
 
 test('fields take several bytes with sign, order, scaling, float and labels', () => {

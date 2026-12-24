@@ -3,8 +3,10 @@ export const key = m => m.id + (m.ext ? 0x80000000 : 0);
 export const hex = n => n.toString(16).toUpperCase();
 // Longer messages are split across CAN frames. Definitions only describe the joined data.
 export const maxSize = 4095;
-export const isSegmented = m => !!m.segmented || m.size > 64;
-const usesFd = m => !!m.fd || (m.size > 8 && !isSegmented(m));
+// fd is the only choice: it decides how much one frame carries. What does not fit is split.
+// segmented asks for ISO-TP even if the message fits into one frame.
+export const frameSize = m => m.fd ? 64 : 8;
+export const isSegmented = m => !!m.segmented || m.size > frameSize(m);
 const segmentedMarker = 'CANhans_ISOTP_v1';
 export const types = ['hex', 'unsigned', 'signed', 'text', 'group'];
 export const maxDepth = 4;
@@ -24,8 +26,10 @@ export function positions(s) {
   return bits;
 }
 
-function check(ok, message) {
-  if (!ok) throw new Error(message);
+// where names the definition at fault, so an editor can lead to it: the message m, then
+// the path of functions with a field, or a fixed signal, and what is wrong with it.
+function check(ok, message, where) {
+  if (!ok) throw Object.assign(new Error(message), { where });
 }
 
 function checkTags(tags, depth) {
@@ -77,7 +81,7 @@ export const matchFunctions = (m, data) => decodeLevels(m, data).map(level => le
 
 // A field takes 1 to 8 whole bytes. Without further properties it is one unsigned byte.
 export const sizeOfField = f => f.size ?? 1;
-function fieldSignal(f, byte) {
+export function fieldSignal(f, byte) {
   const size = sizeOfField(f), little = size === 1 || !!f.little;
   return {
     name: f.name, start: byte * 8 + (little ? 0 : 7), bits: size * 8, little, signed: !!f.signed, float: !!f.float,
@@ -169,50 +173,53 @@ function restoreFunctions(m) {
 
 function validateFunctions(m) {
   check(!m.tlv, 'Define a function and its header');
-  validateLayout(m, m.size, '');
+  validateLayout(m, m.size, '', m, []);
 }
 
 // size counts the bytes from the start of this layout to the end of the message.
-function validateLayout(m, size, path) {
-  const need = (ok, message) => check(ok, path + message);
+function validateLayout(m, size, path, message, trail) {
+  const need = (ok, text, where) => check(ok, path + text, where && { m: message, ...where });
   need(m.signals.length === 2 && m.functions.length, 'Define a function and its header');
   const [code, length] = m.signals;
   need(code && length && [0, 8, 16, 24, 32].includes(code.bits) && [0, 8, 16, 24, 32].includes(length.bits) &&
     code.mux === 'M' && code.little === length.little && code.start === (code.little ? 0 : 7) &&
     length.start === code.start + code.bits, 'Invalid function header');
-  need(headerSize(m) <= size, 'Header is longer than the ' + (path ? 'remaining payload' : 'message'));
-  need(hasCode(m) || m.functions.length === 1, 'Without a function code there can be only one function');
+  need(headerSize(m) <= size, 'Header is longer than the ' + (path ? 'remaining payload' : 'message'), { part: 'size' });
+  need(hasCode(m) || m.functions.length === 1, 'Without a function code there can be only one function', { path: [...trail, m.functions[0]], part: 'codeSize' });
   const ranges = [];
   for (const fn of m.functions) {
+    const at = [...trail, fn], inCode = { path: at, part: 'code' };
     const last = hasCode(m) ? fn.end ?? fn.code : fn.code;
     need(Number.isInteger(fn.code) && fn.code >= 0 && Number.isInteger(last) && last >= fn.code &&
-      (!hasCode(m) || last < 2 ** code.bits), 'Enter a valid function code or range within the header width');
-    need(!ranges.some(([a, b]) => fn.code <= b && last >= a), 'Function codes must not overlap');
+      (!hasCode(m) || last < 2 ** code.bits), 'Enter a valid function code or range within the header width', inCode);
+    need(!ranges.some(([a, b]) => fn.code <= b && last >= a), 'Function codes must not overlap', inCode);
     ranges.push([fn.code, last]);
-    need(fn.name?.trim(), 'Name each function');
+    need(fn.name?.trim(), 'Name each function', { path: at, part: 'functionName' });
     if (fn.nested) {
       need(!fn.fields.length, 'A payload has either byte fields or nested functions');
-      validateLayout(fn.nested, size - headerSize(m), path + fn.name + ' › ');
+      validateLayout(fn.nested, size - headerSize(m), path + fn.name + ' › ', message, at);
       continue;
     }
     const names = new Set(), indices = new Set();
     for (const f of fn.fields) {
-      const bytes = sizeOfField(f), end = f.index + bytes;
-      need(Number.isInteger(bytes) && bytes >= 1 && bytes <= 8, 'A field takes 1 to 8 bytes');
-      need(Number.isInteger(f.index) && f.index >= 0 && end + headerSize(m) <= size, 'Payload byte outside message or assigned twice');
+      const bytes = sizeOfField(f), end = f.index + bytes, inField = part => ({ path: at, field: f, part });
+      need(Number.isInteger(bytes) && bytes >= 1 && bytes <= 8, 'A field takes 1 to 8 bytes', inField('type'));
+      need(Number.isInteger(f.index) && f.index >= 0 && end + headerSize(m) <= size, 'Payload byte outside message or assigned twice', inField('name'));
       for (let i = f.index; i < end; i++) {
-        need(!indices.has(i), 'Payload byte outside message or assigned twice');
+        need(!indices.has(i), 'Payload byte outside message or assigned twice', inField('name'));
         indices.add(i);
       }
-      need(!f.float || bytes === 4 || bytes === 8, 'Decimal numbers (float) take 4 or 8 bytes');
-      need(Number.isFinite(f.factor ?? 1) && f.factor !== 0 && Number.isFinite(f.offset ?? 0), f.name + ': Use a nonzero factor and a valid offset');
-      need(!hasLength(m) || end < 2 ** length.bits, 'The length field cannot count up to ' + f.name + '. Choose a larger length size');
-      need(identifier.test(f.name) && !names.has(f.name), 'Use a unique signal name per function with letters, digits and _');
+      need(!f.float || bytes === 4 || bytes === 8, 'Decimal numbers (float) take 4 or 8 bytes', inField('type'));
+      need(Number.isFinite(f.factor ?? 1) && f.factor !== 0 && Number.isFinite(f.offset ?? 0), f.name + ': Use a nonzero factor and a valid offset',
+        inField(Number.isFinite(f.factor ?? 1) && f.factor !== 0 ? 'offset' : 'factor'));
+      need(!hasLength(m) || end < 2 ** length.bits, 'The length field cannot count up to ' + f.name + '. Choose a larger length size', { path: at, part: 'lengthSize' });
+      need(identifier.test(f.name) && !names.has(f.name), '“' + f.name + '”: Use a unique signal name per function with letters, digits and _', inField('name'));
       names.add(f.name);
       const used = new Set(), [low, high] = rawRange(f);
       for (const l of f.labels) {
         need(Number.isInteger(l.value) && l.value >= low && l.value <= high && !used.has(l.value) &&
-          l.label.trim(), f.name + ' needs unique values from ' + low + ' to ' + high + ' with nonempty labels');
+          l.label.trim(), f.name + ' needs unique values from ' + low + ' to ' + high + ' with nonempty labels',
+          { ...inField('label'), label: l });
         used.add(l.value);
       }
     }
@@ -283,12 +290,12 @@ function decodeFunction(m, data, result) {
 export function validate(messages) {
   const ids = new Set(), names = new Set();
   for (const m of messages) {
-    check(Number.isInteger(m.id) && m.id >= 0 && m.id <= (m.ext ? 0x1fffffff : 0x7ff), 'Invalid CAN ID. Select extended for IDs above 7FF');
-    check(!ids.has(key(m)) && !names.has(m.name), 'Message IDs and names must be unique');
+    check(Number.isInteger(m.id) && m.id >= 0 && m.id <= (m.ext ? 0x1fffffff : 0x7ff), 'Invalid CAN ID. Select extended for IDs above 7FF', { m, part: 'id' });
+    check(!ids.has(key(m)) && !names.has(m.name), 'Message IDs and names must be unique', { m, part: ids.has(key(m)) ? 'id' : 'messageName' });
     ids.add(key(m));
     names.add(m.name);
-    check(identifier.test(m.name), 'Message names start with a letter or _ and use letters, digits and _');
-    check(Number.isInteger(m.size) && m.size >= 0 && m.size <= maxSize, 'Message size must be 0–' + maxSize + ' bytes');
+    check(identifier.test(m.name), 'Message names start with a letter or _ and use letters, digits and _', { m, part: 'messageName' });
+    check(Number.isInteger(m.size) && m.size >= 0 && m.size <= maxSize, 'Message size must be 0–' + maxSize + ' bytes', { m, part: 'size' });
     if (m.functions) validateFunctions(m);
     if (m.tlv) {
       check(Number.isInteger(m.tlv.start) && m.tlv.start >= 0 && m.tlv.start < m.size, 'TLV start byte must be inside the message');
@@ -296,22 +303,24 @@ export function validate(messages) {
     }
     const signals = new Set(), used = new Map();
     const switches = m.signals.filter(s => s.mux === 'M');
-    check(switches.length <= 1, 'Multiple multiplexers are unsupported');
+    check(switches.length <= 1, 'Multiple multiplexers are unsupported', { m, signal: switches[1], part: 'mux' });
     for (const s of m.functions ? m.signals.filter(s => s.bits) : m.signals) {
-      const prefix = m.name + ' / ' + s.name + ': ';
-      check(identifier.test(s.name) && !signals.has(s.name), prefix + 'Use a unique identifier with letters, digits and _');
+      const prefix = m.name + ' / ' + s.name + ': ', inSignal = part => ({ m, signal: s, part });
+      check(identifier.test(s.name) && !signals.has(s.name), prefix + 'Use a unique identifier with letters, digits and _', inSignal('name'));
       signals.add(s.name);
-      check(Number.isInteger(s.start) && s.start >= 0 && Number.isInteger(s.bits) && s.bits > 0 && s.bits <= 64, prefix + 'Invalid bit range');
-      check(Number.isFinite(s.factor) && s.factor !== 0 && Number.isFinite(s.offset), prefix + 'Use a nonzero factor and a valid offset');
-      check(!/^m\d+M$/.test(s.mux), prefix + 'Nested multiplexers are supported only in function code layouts');
-      check(!s.mux || s.mux === 'M' || (switches.length && /^m\d+$/.test(s.mux)), prefix + 'Use M for a selector and m0, m1, … for its cases');
-      check(!s.ranges || switches.length, prefix + 'Missing multiplexer');
-      check(!s.float || [32, 64].includes(s.bits), prefix + 'Float requires 32 or 64 bits');
+      check(Number.isInteger(s.start) && s.start >= 0 && Number.isInteger(s.bits) && s.bits > 0 && s.bits <= 64, prefix + 'Invalid bit range',
+        inSignal(Number.isInteger(s.start) && s.start >= 0 ? 'bits' : 'start'));
+      check(Number.isFinite(s.factor) && s.factor !== 0 && Number.isFinite(s.offset), prefix + 'Use a nonzero factor and a valid offset',
+        inSignal(Number.isFinite(s.factor) && s.factor !== 0 ? 'offset' : 'factor'));
+      check(!/^m\d+M$/.test(s.mux), prefix + 'Nested multiplexers are supported only in function code layouts', inSignal('mux'));
+      check(!s.mux || s.mux === 'M' || (switches.length && /^m\d+$/.test(s.mux)), prefix + 'Use M for a selector and m0, m1, … for its cases', inSignal('mux'));
+      check(!s.ranges || switches.length, prefix + 'Missing multiplexer', inSignal('name'));
+      check(!s.float || [32, 64].includes(s.bits), prefix + 'Float requires 32 or 64 bits', inSignal('bits'));
       for (const bit of positions(s)) {
-        check(bit < (m.tlv?.start ?? m.size) * 8, prefix + 'Field extends past the fixed payload');
+        check(bit < (m.tlv?.start ?? m.size) * 8, prefix + 'Field extends past the fixed payload', inSignal('bits'));
         const prior = used.get(bit) ?? [];
         for (const [low, high] of cases(s)) {
-          check(!prior.some(([a, b]) => low <= b && high >= a), prefix + 'Overlap at bit ' + bit);
+          check(!prior.some(([a, b]) => low <= b && high >= a), prefix + 'Overlap at bit ' + bit, inSignal('start'));
           prior.push([low, high]);
         }
         used.set(bit, prior);
@@ -390,9 +399,9 @@ export function readDbc(text) {
   for (const msg of messages) {
     restoreFunctions(msg);
     if (msg.comment?.endsWith(segmentedMarker)) {
-      msg.segmented = true;
+      if (msg.size <= frameSize(msg)) msg.segmented = true;
       msg.comment = msg.comment.slice(0, -segmentedMarker.length).trimEnd();
-    }
+    } else if (msg.size > 8 && msg.size <= 64) msg.fd = true; // Other tools may leave the attribute out.
   }
   validate(messages);
   return messages;
@@ -427,11 +436,11 @@ export function writeDbc(messages) {
   }
   nodes.delete('Vector__XXX');
   const attrs = [];
-  if (messages.some(usesFd)) {
+  if (messages.some(m => m.fd)) {
     attrs.push('BA_DEF_ BO_ "VFrameFormat" ENUM "StandardCAN","ExtendedCAN","reserved","J1939PG",' +
       '"reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","StandardCAN_FD","ExtendedCAN_FD";',
       'BA_DEF_ "BusType" STRING ;', 'BA_DEF_DEF_ "VFrameFormat" "StandardCAN";', 'BA_DEF_DEF_ "BusType" "";', 'BA_ "BusType" "CAN FD";');
-    for (const m of messages) attrs.push(`BA_ "VFrameFormat" BO_ ${key(m)} ${(usesFd(m) ? 14 : 0) + +m.ext};`);
+    for (const m of messages) attrs.push(`BA_ "VFrameFormat" BO_ ${key(m)} ${(m.fd ? 14 : 0) + +m.ext};`);
   }
   return ['VERSION ""', '', 'NS_ :', '', 'BS_:', '', 'BU_: ' + [...nodes].join(' '),
     ...definitions, '', ...comments, ...attrs, ...values, ...floats, ...multiplex, ''].join('\r\n');

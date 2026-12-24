@@ -1,4 +1,5 @@
-import { functionHeader, headerSize, hasCode, hasLength, findFunction, matchFunctions, decodeLevels, isSegmented, maxSize, sizeOfField, rawRange, writeDbc, validate, key, hex, decode, positions, readDbcFile } from './dbc.js';
+import { functionHeader, headerSize, hasCode, hasLength, findFunction, matchFunctions, decodeLevels, isSegmented, frameSize, maxSize, sizeOfField, rawRange, writeDbc, validate, key, hex, decode, positions, readDbcFile } from './dbc.js';
+import { frameCount } from './isotp.js';
 
 const $ = id => document.getElementById('dbc-' + id);
 function el(parent, tag, text = '', cls = '') {
@@ -129,7 +130,61 @@ const firstByte = fn => fn?.fields.length ? Math.min(...fn.fields.map(f => f.ind
 const countOf = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 const bytesOf = data => Array.from(data, b => hex(b).padStart(2, '0')).join(' ');
 const canReplace = () => !dirty || confirm('Discard unsaved DBC changes?');
-const error = message => { $('error').textContent = message; };
+// where is an input or a location from validate. The Show button leads to it.
+const error = (message, where) => {
+  const box = $('error');
+  box.textContent = message;
+  if (!where) return;
+  const b = button(box, '', () => showError(where));
+  b.id = 'dbc-error-show';
+  b.title = 'Go to the place that needs a correction';
+  b.setAttribute('aria-label', 'Show the error');
+};
+// Labels of the inputs that belong to the parts named by validate.
+const inputLabels = {
+  id: 'CAN ID (hex)', messageName: 'Message name', size: 'Length (bytes)',
+  functionName: 'Function name', code: 'Code (hex)', codeSize: 'Function code size', lengthSize: 'Length size',
+  name: 'Name', type: 'Data type', factor: 'Factor', offset: 'Offset', start: 'Start bit', bits: 'Bits', mux: 'Multiplexer',
+};
+function showError(where) {
+  if (where instanceof Element) return highlight(where);
+  const { m, path, field, signal, label, part } = where;
+  if (!messages.includes(m)) return;
+  if (m !== current()) {
+    selected = messages.indexOf(m);
+    showByte(0);
+    showPart('payload');
+  }
+  $('search').value = '';
+  if (path) {
+    open(m, path);
+    showPart(field ? 'payload' : part === 'lengthSize' ? 'length' : 'code');
+    if (field) showByte(field.index);
+  } else if (!signal) editing = m;
+  render();
+  let box = path ? $('detail') : $('settings'), text = inputLabels[part];
+  if (signal) {
+    box = fields.querySelectorAll('.signal')[m.signals.indexOf(signal)];
+    if (part === 'name') text = 'Signal name';
+  }
+  if (label) {
+    box = $('detail').querySelectorAll('.value-pair')[field.labels.indexOf(label)];
+    text = label.label.trim() ? 'Value' : 'Meaning';
+  }
+  const found = [...box.querySelectorAll('label')].find(l => l.firstChild.textContent === text);
+  highlight(found?.querySelector('input, select') ?? box);
+}
+// Marks the place until it is edited.
+function highlight(target) {
+  const details = target.closest('details');
+  if (details) details.open = true;
+  for (const old of document.querySelectorAll('.wrong')) old.classList.remove('wrong');
+  target.classList.add('wrong');
+  target.addEventListener('input', () => target.classList.remove('wrong'), { once: true });
+  target.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  target.focus({ preventScroll: true });
+  target.select?.();
+}
 const between = parent => el(parent, 'div', '', 'between');
 const card = () => el(fields, 'section', '', 'card');
 const codeOf = (n, width) => '0x' + (Number.isInteger(n) ? hex(n) : '').padStart(width, Number.isInteger(n) ? '0' : '?');
@@ -282,10 +337,10 @@ function apply() {
   try {
     validate(messages);
     for (const input of fields.querySelectorAll('input')) {
-      if (!input.validity.valid) throw new Error(input.validationMessage);
+      if (!input.validity.valid) throw Object.assign(new Error(input.validationMessage), { where: input });
     }
   } catch (e) {
-    error(e.message);
+    error(e.message, e.where);
     $('unknown').replaceChildren();
     preview.textContent = 'Correct the definition to update the preview.';
     return;
@@ -456,29 +511,66 @@ function switchLayout(m, functions) {
   }
   change(true);
 }
+// The message whose ID, name and length are open for editing. Clicking its title opens them and
+// a click anywhere else closes them. Every input is applied while typing.
+let editing = null, pressedInside = false;
+const inSettings = target => !!target.closest?.('#dbc-title-edit, #dbc-settings, .check:has(#dbc-fd)');
+function closeSettings() {
+  if (!editing || editing !== current()) return;
+  // An invalid ID, name or length stays open, next to its error.
+  try { validate([{ ...editing, functions: undefined, tlv: undefined, signals: [] }]); } catch { return; }
+  editing = null;
+  $('settings').hidden = true;
+  $('title-edit').setAttribute('aria-expanded', 'false');
+}
+document.addEventListener('pointerdown', e => { pressedInside = inSettings(e.target); }, true);
+document.addEventListener('click', e => {
+  // Selecting text may end outside of the input it started in.
+  if (!inSettings(e.target) && !(e.detail && pressedInside)) closeSettings();
+}, true);
 function drawMessage(m) {
   const box = card();
   const top = between(box);
-  const title = el(top, 'div', '', 'message-title');
+  const title = button(el(top, 'h2'), '', e => {
+    if (editing === m) return closeSettings();
+    editing = m;
+    form.hidden = false;
+    title.setAttribute('aria-expanded', 'true');
+    // Starts with what was clicked: the ID, the name or the length.
+    const input = [id, name, size][Math.max(0, [...title.children].indexOf(e.target))];
+    input.focus();
+    input.select();
+  });
+  title.id = 'dbc-title-edit';
+  title.className = 'message-title';
+  title.title = 'Edit ID, name and length';
+  title.setAttribute('aria-expanded', String(editing === m));
   el(title, 'code', codeOf(m.id, 3));
-  el(title, 'h2', m.name);
-  el(title, 'span', m.size + ' bytes', 'muted');
+  el(title, 'strong', m.name);
+  el(title, 'span', '', 'muted');
   const controls = el(top, 'div', '', 'tools');
+  const fd = field(controls, 'CAN FD', !!m.fd, v => {
+    m.fd = v;
+    change();
+    showFormat();
+  });
+  fd.id = 'dbc-fd';
+  fd.parentElement.title = 'On: up to 64 bytes per frame. Off: classic CAN with up to 8 bytes per frame. Longer messages are split.';
   const tabs = el(controls, 'div', '', 'tabs');
   selectedButton(tabs, 'Fixed signals', () => switchLayout(m, false), !m.functions);
   selectedButton(tabs, 'Function codes', () => switchLayout(m, true), !!m.functions);
-  const edit = button(controls, 'Edit message', () => {
-    form.hidden = !form.hidden;
-    edit.textContent = form.hidden ? 'Edit message' : 'Done';
-    if (!form.hidden) form.querySelector('input').focus();
-  });
   const form = el(box, 'div', '', 'settings');
-  form.hidden = !m.editing;
-  delete m.editing;
-  if (!form.hidden) edit.textContent = 'Done';
+  form.id = 'dbc-settings';
+  form.hidden = editing !== m;
+  form.onkeydown = e => {
+    if (!['Enter', 'Escape'].includes(e.key) || e.target.tagName !== 'INPUT') return;
+    e.preventDefault(); // Enter would press the title right after it gets the focus.
+    closeSettings();
+    if (form.hidden) title.focus();
+  };
   const line = row(form);
-  field(line, 'CAN ID (hex)', hex(m.id), v => { m.id = fromHex(v); change(); });
-  bind(line, 'Message name', m, 'name', { long: true });
+  const id = field(line, 'CAN ID (hex)', hex(m.id), v => { m.id = fromHex(v); change(); });
+  const name = bind(line, 'Message name', m, 'name', { long: true });
   const size = bind(line, 'Length (bytes)', m, 'size');
   bind(line, 'Extended', m, 'ext');
   bind(line, 'Description', m, 'comment', { long: true });
@@ -490,26 +582,27 @@ function drawMessage(m) {
     if (!messages.length) add();
     else change(true);
   }).className = 'danger';
-  // How the data travels does not matter for its definition, so it stays out of the way.
-  const transport = el(form, 'details');
-  el(transport, 'summary', 'CAN transport · set automatically');
-  const wires = row(transport);
-  const split = field(wires, 'Split across several CAN frames (ISO-TP)', isSegmented(m), v => { m.segmented = v; change(); });
-  const fd = field(wires, 'CAN FD', !!m.fd, v => { m.fd = v; change(); });
-  const showTransport = () => {
-    split.disabled = m.size > 64;
-    split.checked = isSegmented(m);
-    fd.disabled = m.size > 8 && !split.checked;
-    fd.checked = fd.disabled || !!m.fd;
-  };
-  showTransport();
-  form.oninput = () => {
+  const more = el(form, 'details');
+  el(more, 'summary', 'Advanced');
+  const split = field(row(more), 'Use ISO-TP even if the message fits into one frame', isSegmented(m), v => {
+    m.segmented = v;
+    change();
+    showFormat();
+  });
+  function showFormat() {
     title.children[0].textContent = codeOf(m.id, 3);
     title.children[1].textContent = m.name;
-    title.children[2].textContent = m.size + ' bytes';
-    showTransport();
+    const forced = m.size > frameSize(m), frames = frameCount(sizeOf(m), m.fd);
+    title.children[2].textContent = countOf(m.size, 'byte') + ' · ' +
+      (isSegmented(m) ? (frames > 1 ? 'split into up to ' : 'ISO-TP in ') : '') + countOf(isSegmented(m) ? frames : 1, m.fd ? 'CAN FD frame' : 'classic CAN frame');
+    split.disabled = forced;
+    split.checked = isSegmented(m);
+  }
+  showFormat();
+  form.oninput = e => {
+    showFormat();
+    if (e.target === size && m.functions) drawDetail(m);
   };
-  size.onchange = () => { if (m.functions) drawDetail(m); };
 }
 
 // The whole message in order: one group per function on the path, then its data.
@@ -645,6 +738,45 @@ function addByte(m, path, index) {
   $('byte-name').focus();
   $('byte-name').select();
 }
+// The bytes a message has to keep for its headers and the fields of all functions.
+function neededSize(layout, base = 0) {
+  const start = base + headerSize(layout);
+  return Math.max(start, ...layout.functions.map(fn => fn.nested ? neededSize(fn.nested, start) : start + dataEnd(fn)));
+}
+// Moves the fields from a payload index on. Automatic names follow their byte number.
+function moveFields(fn, start, from, by) {
+  for (const f of fn.fields) {
+    if (f.index < from) continue;
+    if (f.name === 'Byte_' + (start + f.index + 1)) f.name = 'Byte_' + (start + f.index + by + 1);
+    f.index += by;
+  }
+}
+// Removes bytes and what they define. Later fields move up, and the message gets shorter
+// unless another function needs the space. Returns false if the user keeps them.
+function removeBytes(m, path, index, bytes) {
+  const fn = path.at(-1), start = payloadStart(m, path), gone = fn.fields.find(f => f.index === index);
+  if (gone && (gone.labels.length || gone.comment) &&
+    !confirm('Remove ' + gone.name + ' with its description and value labels?')) return false;
+  fn.fields = fn.fields.filter(f => f !== gone);
+  moveFields(fn, start, index + bytes, -bytes);
+  m.size = Math.max(m.size - bytes, neededSize(m));
+  if (m.sample !== m.example) cutSample(m, path, start + index, bytes);
+  return true;
+}
+// Takes the bytes out of typed or recorded data and out of every length that counted them.
+function cutSample(m, path, at, bytes) {
+  if (!matches(m, path)) return fill(m, path);
+  const old = bytesFrom(m.sample), found = decodeLevels(m, old), rest = [...old];
+  rest.splice(at, bytes);
+  const data = new Uint8Array(Math.min(old.length, m.size));
+  data.set(rest.slice(0, data.length));
+  for (const [i, { layout, base }] of levelsOf(m, path).entries()) {
+    const signal = layout.signals[1], from = base + headerSize(layout), end = from + Number(found[i].length);
+    const cut = Math.max(0, Math.min(end, at + bytes) - Math.max(from, at));
+    writeNumber(data, base + (signal.start >> 3), signal.bits / 8, signal.little, end - from - cut);
+  }
+  m.sample = bytesOf(data);
+}
 // Fits typed or recorded bytes to a payload that got `added` bytes at index `at`, and makes
 // every length on the way count at least up to index `end`. The known values stay.
 function growSample(m, path, at, added, end) {
@@ -705,11 +837,7 @@ function setType(m, path, f, name) {
   }
   // Missing bytes are inserted. The fields behind move back and the message grows if it has to.
   const room = largestSize(fn, f, sizeOf(m) - start), added = Math.max(0, size - room), at = f.index + room;
-  for (const other of added ? fn.fields : []) {
-    if (other.index < at) continue;
-    if (other.name === 'Byte_' + (start + other.index + 1)) other.name = 'Byte_' + (start + other.index + added + 1);
-    other.index += added;
-  }
+  if (added) moveFields(fn, start, at, added);
   resizeField(fn, f, size);
   f.float = name.startsWith('float');
   f.signed = name.startsWith('int');
@@ -879,12 +1007,23 @@ function drawByte(m) {
         'This function has no payload bytes. That is fine for a plain command. Otherwise increase the message length.', 'muted small');
     return;
   }
-  button(tools, 'Clear field', () => {
+  const bytes = sizeOfField(f), remove = button(tools, bytes === 1 ? 'Remove byte' : 'Remove ' + countOf(bytes, 'byte'), () => {
+    const index = f.index;
+    if (!removeBytes(m, path, index, bytes)) return;
+    showByte(fieldAt(fn, index)?.index ?? fieldAt(fn, index - 1)?.index ?? 0);
+    change(true);
+    ($('frame').querySelector('.is-data[aria-pressed=true]') ?? $('add-byte'))?.focus();
+  });
+  remove.className = 'danger';
+  remove.title = 'Take ' + f.name + ' out of the message. The bytes behind it move up.';
+  const clear = button(tools, 'Clear field', () => {
     if (f.labels.length && !confirm('Clear ' + f.name + ' and its value labels?')) return;
     fn.fields.splice(fn.fields.indexOf(f), 1);
     showByte(firstByte(fn));
     change(true);
-  }).className = 'danger';
+  });
+  clear.className = 'danger';
+  clear.title = 'Remove only the definition. The byte stays in the message.';
   const names = row(box);
   const largest = largestSize(fn, f, size - start);
   bind(names, 'Name', f, 'name', { long: true }).id = 'dbc-byte-name';
@@ -1048,7 +1187,8 @@ function add(frame) {
   selected = messages.length;
   showByte(0);
   messages.push({ id, name: 'Message_' + hex(id) + (frame?.ext ? 'x' : ''), ext: !!frame?.ext,
-    size: frame?.data.length ?? 8, fd: !!frame?.fd, signals: [], editing: !frame });
+    size: frame?.data.length ?? 8, fd: !!frame?.fd, signals: [] });
+  if (!frame) editing = current();
   $('search').value = '';
   dirty = true;
   if (!frame) render();

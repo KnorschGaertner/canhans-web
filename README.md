@@ -34,9 +34,19 @@ with one editable message. Search by name or hexadecimal ID in the sidebar.
 independently, the editor opens an analyzer tab for you. The recording continues while you edit.
 Use **Save .dbc** separately to keep a local file.
 
+### Send from a DBC
+
+Open a DBC or choose **Try example**. **Send from this DBC** lists every function and message. Search by name, CAN ID,
+code, signal or value label. Pick one, choose labels or enter values in their unit, and check the bytes and the decoded
+preview. Function codes and all lengths, including those of enclosing functions, are filled in for you.
+**Send once** sends on the selected channel, which has to be started. **Use in Send** copies the frame to the Send
+panel, for cyclic sending or a preset. CAN FD messages need a channel with CAN FD. Messages split across several
+frames (ISO-TP) can be previewed but not sent yet.
+
 ### Fixed signals
 
-Choose **Edit message** to enter a hexadecimal CAN ID and the payload length. Click a byte or choose **Define all free bytes**.
+Click the ID or name of the message at the top to enter a hexadecimal CAN ID and the payload length. The inputs close when you click elsewhere and
+changes apply right away. Click a byte or choose **Define all free bytes**.
 Give each signal a unique identifier and use **Description** for free text. For multi-byte fields set
 the bit width before adding adjacent fields. The physical value is raw × factor + offset. Expand the
 signal for signed integers, IEEE floats, byte order, value labels (e.g. `0=Idle, 1=Running`) and a
@@ -53,7 +63,9 @@ The frame at the top shows every byte in order, numbered from 1: function code, 
 **+** byte to name it. A field can take 1 to 8 bytes: set its **Data type** (uint8 to int64, float32, float64), byte order, factor, offset and unit, for
 example 2 bytes × 0.1 °C. If a type needs more bytes than are free, the
 fields behind it move back and the message grows if necessary. **Add byte** after the last byte makes the message one
-byte longer and updates the payload length. Choose **+ Value** to give single raw values a meaning. Each function has
+byte longer and updates the payload length. **Remove byte** in the card of a
+selected byte takes out its field and moves the bytes behind it up, while **Clear field** keeps the byte and drops only its definition. The
+message stays longer if another function still uses the space. Choose **+ Value** to give single raw values a meaning. Each function has
 its own fields and labels.
 
 The card below the frame shows only the part you select there. Click a code byte for the function's name, code and
@@ -61,6 +73,8 @@ code size, a length byte for the length size, or a data byte for the payload. Co
 2 by default, and share one byte order. All functions side by side in one container use the same sizes. With 0 code
 bytes there is exactly one function, which always applies. With 0 length bytes the payload reaches to the end of the
 data, or of the enclosing payload.
+
+If something is not valid, the message at the top says why. **Show →** at its right end opens and marks the input to correct.
 
 Paste a frame under **Try it with real bytes** to jump to its function. If a code is still unknown, **+ Define** adds it.
 
@@ -92,9 +106,17 @@ Nested multiplexers from other tools are not supported.
 
 ### Long messages
 
-A message can be up to 4095 bytes long. The editor shows only its joined data, never the frames that carry it. Messages above
-64 bytes are split across CAN frames with ISO-TP (ISO 15765-2, normal addressing). For shorter ones, such as 20 bytes
-over classic CAN, turn this on under **Edit message → CAN transport**.
+A message can be up to 4095 bytes long. The **CAN FD** checkbox at the top of a message decides how it travels, nothing else
+switches it:
+
+| CAN FD | One frame carries | Longer messages |
+|---|---|---|
+| off | up to 8 bytes, classic CAN | split into classic frames |
+| on | up to 64 bytes | split into CAN FD frames |
+
+The line next to the message name shows the result, such as `20 bytes · split into up to 3 classic CAN frames`. Splitting uses
+ISO-TP (ISO 15765-2, normal addressing). **Advanced** under the message name uses it for short messages too. Imported messages of 9 to
+64 bytes are set to CAN FD unless they are marked as split.
 
 The analyzer joins the frames and decodes the message at its last frame. Earlier frames show the progress, and a gap is reported.
 Clicking any of them opens the joined data in the editor. The analyzer does not send long messages or
@@ -171,6 +193,7 @@ Then open `http://localhost:8000`.
 |---|---|
 | `gs_usb.js` | gs_usb host protocol over WebUSB: vendor requests to the interface (wValue = channel), 12-byte host frame header, echo IDs for TX confirmation, bit timing like Linux `can_calc_bittiming` |
 | `dbc.js`, `decoder.js` | DBC codec and analyzer integration |
+| `encode.js`, `catalog.js` | build message data from values, and the list to send from a DBC |
 | `editor.html`, `editor.css`, `editor.js` | Standalone DBC editor |
 | `isotp.js` | Joins long messages from their CAN frames |
 | `asc.js` | Vector ASC reader and writer |

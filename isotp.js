@@ -4,6 +4,12 @@ export const maxTransfer = 4095;
 // push() returns undefined for frames that carry no message data. Otherwise
 // { transfer, received, done, error }. All frames of a message share its transfer
 // { data, total, received, error }, which keeps filling up after push() returns.
+// The most frames a message of this size takes, with 8 or 64 bytes per frame.
+export function frameCount(size, fd) {
+  const [single, first, next] = fd ? [62, 62, 63] : [7, 6, 7];
+  return size <= single ? 1 : 1 + Math.ceil((size - first) / next);
+}
+
 export function createAssembler() {
   const open = new Map();
   return {

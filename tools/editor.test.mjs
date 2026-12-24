@@ -171,7 +171,7 @@ test('the payload choice nests in place and removing the last function reverts i
   await run(`press('+ Add'); type('Length (bytes)', 5); press('Function codes', byId('fields')); part('data')`);
   const choice = `[...document.querySelectorAll('.choices button')].at(-1)`;
   assert.equal(await run(`return ${choice}.disabled`), true);
-  await run(`press('Edit message'); type('Length (bytes)', 12); part('data')`);
+  await run(`byId('title-edit').click(); type('Length (bytes)', 12); part('data')`);
   assert.equal(await run(`return ${choice}.disabled`), false);
   await run(`${choice}.click()`);
   let view = await run('return view()');
@@ -370,11 +370,11 @@ test('add byte extends the message and every length on the way', async () => {
   await run(`press('+ Add'); type('Length (bytes)', 4); press('Function codes', byId('fields')); byId('add-byte').click()`);
   view = await run('return view()');
   assert.deepEqual([view.error, view.sample], ['', '00 01 00 01 00']);
-  await run(`press('Edit message'); type('Length (bytes)', 68)`);
+  await run(`byId('title-edit').click(); type('Length (bytes)', 68)`);
   await run(`byId('add-byte').click()`);
   assert.equal(await run(`return byId('page').value`), '1');
   assert.equal((await run('return view()')).cells.at(-1), '00 Byte_69');
-  await run(`press('Edit message'); type('Length (bytes)', 4095); setSize('page', 63); byId('page').dispatchEvent(new Event('change'))`);
+  await run(`byId('title-edit').click(); type('Length (bytes)', 4095); setSize('page', 63); byId('page').dispatchEvent(new Event('change'))`);
   assert.equal(await run(`return !!byId('add-byte')`), false);
 });
 
@@ -406,13 +406,185 @@ test('a larger type adds the missing bytes and going back removes them', async (
   assert.match(await run(`return document.querySelector('.message-title').textContent`), /16 bytes/);
 });
 
+test('the CAN FD checkbox alone decides how a message travels', async () => {
+  await open('editor.html');
+  const shown = () => run(`return document.querySelector('.message-title .muted').textContent + ' | ' + byId('fd').checked`);
+  await run(`press('+ Add')`);
+  assert.equal(await shown(), '8 bytes · 1 classic CAN frame | false');
+  await run(`type('Length (bytes)', 20)`);
+  assert.equal(await shown(), '20 bytes · split into up to 3 classic CAN frames | false');
+  await run(`byId('fd').click()`);
+  assert.equal(await shown(), '20 bytes · 1 CAN FD frame | true');
+  await run(`type('Length (bytes)', 100)`);
+  assert.equal(await shown(), '100 bytes · split into up to 2 CAN FD frames | true');
+  // The choice survives a new layout and more bytes.
+  await run(`type('Length (bytes)', 8); byId('fd').click(); press('Function codes', byId('fields')); byId('add-byte').click()`);
+  assert.equal(await shown(), '9 bytes · split into up to 2 classic CAN frames | false');
+  await run(`press('Packet')`);
+  assert.equal(await shown(), '12 bytes · 1 CAN FD frame | true');
+  await run(`press('Report')`);
+  assert.match(await shown(), /^100 bytes · split into up to 15 classic CAN frames/);
+});
+
+test('the message title opens its settings and any click elsewhere closes them', async () => {
+  await open('editor.html');
+  const click = async (selector, to = selector) => {
+    const [from, end] = await run(`return ${JSON.stringify([selector, to])}.map(s => {
+      const r = document.querySelector(s).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })`);
+    for (const [type, at] of [['mousePressed', from], ['mouseMoved', end], ['mouseReleased', end]]) {
+      await send('Input.dispatchMouseEvent', { type, ...at, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+    }
+  };
+  const closed = () => run(`return byId('settings').hidden`);
+  const focused = () => run(`return document.activeElement.parentElement.firstChild.textContent`);
+  await run(`press('Device'); document.querySelector('.contents button').click()`);
+  assert.equal(await closed(), true);
+  assert.equal(await run(`return document.body.innerText.includes('Edit message')`), false);
+  await click('.message-title strong');
+  assert.deepEqual([await closed(), await focused()], [false, 'Message name']);
+  // A click on a byte is not lost: it closes the settings, keeps the values and selects the byte.
+  await run(`type('Message name', 'Renamed'); type('Length (bytes)', 10)`);
+  await click('.cell.is-code');
+  assert.deepEqual([await closed(), await run(`return byId('detail').querySelector('h2').textContent`)], [true, 'Function code']);
+  assert.match(await run(`return document.querySelector('.message-title').textContent`), /Renamed10 bytes/);
+  await click('.message-title code');
+  assert.deepEqual([await closed(), await focused()], [false, 'CAN ID (hex)']);
+  // Selecting text beyond the input, the CAN FD box and the settings themselves keep it open.
+  await click('#dbc-settings input', '#dbc-detail h2');
+  await click('#dbc-fd');
+  await click('#dbc-settings summary');
+  assert.equal(await closed(), false);
+  // An invalid ID stays open until it is corrected.
+  await run(`type('CAN ID (hex)', 'zz')`);
+  await click('#dbc-detail h2');
+  assert.equal(await closed(), false);
+  await run(`type('CAN ID (hex)', '55A')`);
+  await click('#dbc-detail h2');
+  assert.equal(await closed(), true);
+  assert.equal((await run('return view()')).error, '');
+  await click('.message-title .muted');
+  assert.equal(await focused(), 'Length (bytes)');
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  assert.deepEqual([await closed(), await run('return document.activeElement.id')], [true, 'dbc-title-edit']);
+  // The title stays on one line while there is room.
+  assert.ok(await run(`return byId('title-edit').offsetHeight`) < 50);
+  // New messages start open.
+  await run(`press('+ Add')`);
+  assert.equal(await closed(), false);
+  if (process.env.SHOTS) await writeFile(join(process.env.SHOTS, 'settings.png'), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+});
+
+test('remove byte undoes add byte and takes out any field', async () => {
+  await open('editor.html');
+  const state = () => run(`const v = view(); return [v.error, v.sample, v.cells.filter(c => !/Code|Length/.test(c))]`);
+  await run(`press('Device'); sampleBytes('00 01 00 04 02 01 03 2A'); byId('add-byte').click(); byId('add-byte').click()`);
+  assert.equal((await state())[1], '00 01 00 06 02 01 03 2A 00 00');
+  // The new byte is selected, so removing it again is one click.
+  await run(`press('Remove byte', byId('detail'))`);
+  assert.equal(await run(`return document.activeElement.querySelector('span').textContent`), 'Byte_9');
+  await run(`press('Remove byte', byId('detail'))`);
+  assert.equal((await state())[1], '00 01 00 04 02 01 03 2A');
+  // A field in the middle: the values behind it move up. Labels ask first.
+  await run(`window.confirm = () => false; part('data', 1); press('Remove byte', byId('detail'))`);
+  assert.equal((await state())[1], '00 01 00 04 02 01 03 2A');
+  await run(`window.confirm = () => true; press('Remove byte', byId('detail'))`);
+  assert.deepEqual(await state(), ['', '00 01 00 03 02 03 2A', ['02 PairingStatus', '03 Attempts', '2A DeviceID']]);
+  assert.equal(await run(`return byId('byte-name').value`), 'Attempts');
+  // A field of several bytes goes as a whole.
+  await run(`part('data'); setSize('field-type', 'uint16')`);
+  assert.equal((await state())[1], '00 01 00 04 02 03 2A 00');
+  await run(`press('Remove 2 bytes', byId('detail'))`);
+  assert.deepEqual(await state(), ['', '00 01 00 02 02 03', ['02 PairingStatus', '03 Attempts']]);
+  // Power needs two bytes, so the message keeps them.
+  await run(`part('data'); press('Remove byte', byId('detail'))`);
+  assert.deepEqual(await state(), ['', '00 01 00 01 02 00', ['02 PairingStatus', '00 +']]);
+  // Every length on the way counts the removed byte, down to an empty payload.
+  await run(`press('+ Add'); type('Length (bytes)', 8); press('Function codes', byId('fields')); byId('title-edit').click();
+    ${plus('Function_1')}.click(); type('Function name', 'Inner'); part('data', 0)`);
+  await run(`while (!document.querySelector('.cell.is-payload')) { part('data'); press('Remove byte', byId('detail')); }`);
+  const view = await run('return view()');
+  assert.deepEqual([view.error, view.sample, view.cells.at(-1)], ['', '00 01 00 04 00 01 00 00', 'No bytes Plain command']);
+  await run(`byId('add-byte').click()`);
+  assert.equal((await run('return view()')).sample, '00 01 00 05 00 01 00 01 00');
+  await run(`sampleBytes('00 01 00 05 00 01 00 01 7F'); part('data'); press('Remove byte', byId('detail'))`);
+  assert.equal((await run('return view()')).sample, '00 01 00 04 00 01 00 00');
+});
+
+test('the symbol next to an error leads to the input at fault and marks it', async () => {
+  await open('editor.html');
+  // Goes somewhere else first, then follows the symbol. Returns the label of the marked input.
+  const follow = async away => {
+    await run(away);
+    assert.notEqual(await run(`return byId('error').textContent`), '');
+    await run(`byId('error-show').click()`);
+    return run(`const w = document.querySelectorAll('.wrong'); if (w.length !== 1 || w[0] !== document.activeElement) throw new Error('Not marked');
+      const r = w[0].getBoundingClientRect(); if (!r.width) throw new Error('Hidden');
+      return [w[0].closest('label').firstChild.textContent, w[0].value, document.querySelector('.message-title strong').textContent]`);
+  };
+  const fine = async () => {
+    assert.equal((await run('return view()')).error, '');
+    assert.equal(await run(`return !!byId('error-show') || !!document.querySelector('.wrong')`), false);
+  };
+  // Nested field with an invalid name, seen from another message.
+  await run(`press('Gateway'); ${tree('Door')}.click(); part('data', 0); type('Name', 'door state')`);
+  assert.match((await run('return view()')).error, /Forward › Sensor › “door state”: Use a unique signal name/);
+  assert.deepEqual(await follow(`press('Packet')`), ['Name', 'door state', 'Gateway']);
+  assert.equal((await run('return view()')).selected, 'Door');
+  if (process.env.SHOTS) {
+    await new Promise(r => setTimeout(r, 250));
+    await writeFile(join(process.env.SHOTS, 'wrong.png'), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+  }
+  // The button sits at the right end of the bar, also on a phone and in the dark theme.
+  const right = `const b = byId('error-show').getBoundingClientRect(), box = byId('error').getBoundingClientRect();
+    return box.right - b.right < 12 && b.top >= box.top && b.bottom <= box.bottom && document.documentElement.scrollWidth <= innerWidth`;
+  assert.equal(await run(right), true);
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await send('Emulation.setDeviceMetricsOverride', { width: 400, height: 900, deviceScaleFactor: 1, mobile: true });
+  assert.equal(await run(right), true);
+  if (process.env.SHOTS) {
+    await run(`byId('error').scrollIntoView()`);
+    await writeFile(join(process.env.SHOTS, 'wrong-narrow.png'), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+    await send('Emulation.clearDeviceMetricsOverride');
+    await run('scrollTo(0, 0)');
+    await writeFile(join(process.env.SHOTS, 'wrong-dark.png'), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+  }
+  await send('Emulation.clearDeviceMetricsOverride');
+  await send('Emulation.setEmulatedMedia', { features: [] });
+  await run(`type('Name', 'DoorState')`);
+  await fine();
+  // Function code, function name, value label and length size.
+  await run(`part('code'); type('Code (hex)', '1')`);
+  assert.deepEqual(await follow(`press('Report')`), ['Code (hex)', '01', 'Gateway']);
+  await run(`type('Code (hex)', '2'); type('Function name', ' ')`);
+  assert.equal((await follow(`part('data', 0)`))[0], 'Function name');
+  await run(`type('Function name', 'Door'); part('data', 0); press('+ Value'); [...document.querySelectorAll('.value-pair')].at(-1).querySelector('input').value = 300;
+    [...document.querySelectorAll('.value-pair')].at(-1).querySelector('input').dispatchEvent(new Event('input', { bubbles: true }))`);
+  assert.deepEqual((await follow(`press('Report')`)).slice(0, 2), ['Value', '300']);
+  await run(`[...document.querySelectorAll('.value-pair')].at(-1).querySelector('button').click()`);
+  await fine();
+  // The message itself, also when a search hides it.
+  await run(`byId('title-edit').click(); type('Message name', 'Packet')`);
+  assert.deepEqual(await follow(`press('Sensor'); byId('search').value = 'zzz'; byId('search').dispatchEvent(new Event('input'))`), ['Message name', 'Packet', 'Packet']);
+  await run(`type('Message name', 'Gateway')`);
+  await fine();
+  // Fixed signals, including inputs inside collapsed details.
+  await run(`press('0x555')`);
+  for (const [label, bad, good] of [['Signal name', '1x', 'State'], ['Multiplexer', 'q', '']]) {
+    await run(`type('${label}', '${bad}')`);
+    assert.deepEqual(await follow(`press('Report')`), [label, bad, 'Sensor']);
+    await run(`type('${label}', '${good}')`);
+    await fine();
+  }
+});
+
 test('long messages show only their data, one page at a time', async () => {
   await open('editor.html');
   await run(`press('+ Add'); type('Message name', 'Long'); type('Length (bytes)', 300); press('Function codes', byId('fields'))`);
   let view = await run('return view()');
   assert.equal(view.error, '');
   assert.equal(view.cells.length, 4 + 64);
-  assert.doesNotMatch(await run(`return document.querySelector('main').innerText`), /ISO-TP|CAN FD/);
+  assert.doesNotMatch(await run(`return document.querySelector('main').innerText`), /ISO-TP|flow control/i);
   await run(`setSize('page', 4); byId('page').dispatchEvent(new Event('change'))`);
   assert.equal(await run('return document.activeElement.id'), 'dbc-page');
   assert.equal(await run(`return document.querySelector('.cell.is-data small').textContent`), '261');
@@ -448,6 +620,137 @@ test('the analyzer joins split messages and opens the joined data', async () => 
     '00 01 00 10 00 D7 2D 00 00 00 00 00 00 00 00 00 00 00 00 02');
   await run('popup.close()');
   await send('Page.bringToFront');
+});
+
+// A gs_usb adapter with two channels that records what is sent and confirms every frame.
+const adapter = `(() => {
+  const words = n => { const v = new DataView(new ArrayBuffer(n.length * 4)); n.forEach((x, i) => v.setUint32(i * 4, x, true)); return v; };
+  const timing = [1, 256, 1, 128, 128, 1, 512, 1], waiting = [], ready = [];
+  window.sent = [];
+  const push = r => waiting.length ? waiting.shift()(r) : ready.push(r);
+  const device = { vendorId: 0x1209, productId: 0xca01, opened: true, serialNumber: '1', productName: 'Fake', configuration: { interfaces: [{
+      interfaceNumber: 0, alternates: [{ interfaceClass: 255, endpoints: [
+        { type: 'bulk', direction: 'in', endpointNumber: 1, packetSize: 64 }, { type: 'bulk', direction: 'out', endpointNumber: 2 }] }] }] },
+    async claimInterface() {}, async releaseInterface() {}, async close() {},
+    async controlTransferOut() { return { status: 'ok' }; },
+    async controlTransferIn({ request }) {
+      const data = request === 5 ? words([1 << 24, 1, 1]) : request === 14 ? words([0, 0, 0]) :
+        words([(1 << 0) | (1 << 8) | (1 << 10) | (1 << 13), 80e6, ...timing, ...timing]);
+      return { status: 'ok', data };
+    },
+    async transferOut(ep, buffer) {
+      if (window.failNext) { window.failNext = false; return { status: 'stall' }; }
+      const v = new DataView(buffer.slice(0));
+      sent.push({ id: v.getUint32(4, true), dlc: v.getUint8(8), ch: v.getUint8(9), flags: v.getUint8(10),
+        data: [...new Uint8Array(v.buffer, 12)].map(b => b.toString(16).padStart(2, '0')).join('') });
+      push({ status: 'ok', data: v });
+      return { status: 'ok' };
+    },
+    transferIn: () => new Promise(r => ready.length ? r(ready.shift()) : waiting.push(r)) };
+  Object.defineProperty(navigator, 'usb', { value: { addEventListener() {}, async getDevices() { return [device]; } } });
+})()`;
+test('the catalog finds functions, computes the bytes and sends them', async () => {
+  const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: adapter });
+  try {
+    await open('index.html');
+    await run(`window.cat = id => document.getElementById('catalog-' + id);
+      window.set = (title, value) => {
+        const l = [...cat('fields').querySelectorAll('label')].find(l => l.firstChild.textContent.startsWith(title) && !l.hidden);
+        if (!l) throw new Error('No input: ' + title);
+        const input = l.querySelector('select') ?? l.querySelector('input');
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      window.find = text => { cat('search').value = text; cat('search').dispatchEvent(new Event('input')); };
+      window.wait = async ok => { for (let i = 0; i < 60 && !ok(); i++) await new Promise(r => setTimeout(r, 50)); if (!ok()) throw new Error('Timed out: ' + ok); };
+      window.see = () => ({ title: cat('title').textContent, bytes: cat('bytes').textContent, decoded: cat('decoded').textContent,
+        hint: cat('hint').textContent, feedback: cat('feedback').textContent, send: !cat('send').disabled, prepare: !cat('prepare').disabled,
+        list: [...cat('list').querySelectorAll('strong')].map(s => s.textContent) });
+      byId('demo').click(); await wait(() => !cat('panel').hidden)`);
+    let view = await run('return see()');
+    for (const name of ['Pairing', 'Climate', 'Door', 'Snapshot']) assert.ok(view.list.includes(name), name);
+    assert.ok(!view.list.includes('Forward'));
+    assert.deepEqual([view.send, view.prepare, view.hint], [false, true, 'Start this channel to send.']);
+
+    // Classic CAN frame with labels. Both send forms share the channel.
+    await run(`cat('channel').value = 0; cat('channel').dispatchEvent(new Event('change', { bubbles: true }))`);
+    assert.equal(await run(`return document.getElementById('tx-ch').value`), '0');
+    await run(`document.querySelector('.channels .fd').checked = false; document.querySelector('.channels .fd').dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('.channels .start').click(); await wait(() => !cat('send').disabled); find('pairing');
+      set('PairingStatus', '2'); set('Connection', '1')`);
+    view = await run('return see()');
+    assert.equal(view.title, 'Pairing');
+    assert.match(view.bytes, /^00 01 00 0\d 02 01/);
+    assert.match(view.decoded, /PairingStatus=Pairing pending \[2\] · Connection=Online \[1\]/);
+    await run(`cat('send').click(); await wait(() => cat('feedback').textContent)`);
+    assert.match((await run('return see()')).feedback, /^Sent 0x557 on CAN1/);
+    const [first] = await run('return sent');
+    assert.deepEqual([first.id, first.dlc, first.ch, first.flags], [0x557, 8, 0, 0]);
+    assert.equal(first.data, view.bytes.replaceAll(' ', '').toLowerCase());
+
+    // A code inside a range can be searched, wrong input blocks sending.
+    await run(`find('0x0012')`);
+    assert.match((await run('return see()')).bytes, /^00 12 /);
+    await run(`set('Power code', '20')`);
+    view = await run('return see()');
+    assert.match(view.decoded, /hexadecimal code in 0x0010–0x001F/);
+    assert.deepEqual([view.send, view.prepare], [false, false]);
+
+    // Nested functions need CAN FD here. Values may use a comma, every length is computed.
+    await run(`find('climate')`);
+    view = await run('return see()');
+    assert.deepEqual([view.title, view.send, view.hint], ['Climate', false, 'Start this channel with CAN FD to send this message.']);
+    await run(`document.querySelector('.channels .start').click(); await wait(() => !document.querySelector('.channels .fd').disabled);
+      document.querySelector('.channels .fd').checked = true; document.querySelector('.channels .fd').dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('.channels .start').click(); await wait(() => !cat('send').disabled);
+      set('Temperature', '42'); set('Humidity', '55'); cat('send').click(); await wait(() => sent.length === 2)`);
+    const second = await run('return sent[1]');
+    assert.deepEqual([second.id, second.dlc, second.flags], [0x558, 10, 6]);
+    assert.match(second.data, /^00010006100401022a370000/);
+    // The confirmed frame appears decoded in the log.
+    await run(`document.getElementById('asc-close').click(); await wait(() => /Temperature=42 .*Humidity=55/.test(document.querySelector('.dump-body').textContent))`);
+
+    // A failed transfer is reported.
+    await run(`failNext = true; cat('send').click(); await wait(() => cat('feedback').textContent.includes('failed'))`);
+    assert.equal(await run('return sent.length'), 2);
+    if (process.env.SHOTS) {
+      await run(`cat('panel').scrollIntoView()`);
+      await writeFile(join(process.env.SHOTS, 'catalog.png'), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+    }
+
+    // The Send panel takes over the frame. Cyclic sending blocks the catalog.
+    await run(`cat('prepare').click()`);
+    assert.deepEqual(await run(`return ['id', 'data'].map(k => document.getElementById('tx-' + k).value)`), ['558', (await run('return see()')).bytes]);
+    await run(`document.getElementById('tx-period').value = 50; document.getElementById('tx-cycle').click(); await wait(() => sent.length >= 4)`);
+    view = await run('return see()');
+    assert.deepEqual([view.send, view.prepare, view.hint], [false, false, 'Stop cyclic sending first.']);
+    assert.equal(await run(`document.getElementById('tx-cycle').click(); return sent[3].data`), second.data);
+
+    // Other functions keep what was typed. Long messages show their bytes but cannot be sent.
+    await run(`find('snapshot')`);
+    view = await run('return see()');
+    assert.match(view.hint, /ISO-TP/);
+    assert.deepEqual([view.send, view.prepare], [false, false]);
+    await run(`set('Temperature', '21,5')`);
+    assert.match((await run('return see()')).bytes, /^00 01 00 10 00 D7 /);
+    await run(`set('Temperature', '21.55')`);
+    assert.match((await run('return see()')).decoded, /Temperature: Use steps of 0.1/);
+    await run(`find('climate')`);
+    assert.match((await run('return see()')).decoded, /Temperature=42/);
+    // Fixed signals and their data.
+    await run(`find('0x555')`);
+    assert.equal((await run('return see()')).title, 'Sensor');
+    await send('Emulation.setDeviceMetricsOverride', { width: 400, height: 1600, deviceScaleFactor: 1, mobile: true });
+    assert.equal(await run('return document.documentElement.scrollWidth <= innerWidth'), true);
+    if (process.env.SHOTS) {
+      await run(`cat('panel').scrollIntoView()`);
+      await writeFile(join(process.env.SHOTS, 'catalog-narrow.png'), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+    }
+    await send('Emulation.clearDeviceMetricsOverride');
+  } finally {
+    await run('localStorage.clear()');
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  }
 });
 
 test('deep nesting and narrow screens do not scroll the page sideways', async () => {

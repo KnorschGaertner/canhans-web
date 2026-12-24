@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAssembler } from '../isotp.js';
+import { createAssembler, frameCount } from '../isotp.js';
 
 const frame = (bytes, rest = {}) => ({ channel: 0, dir: 'rx', id: 0x123, ext: false, data: Uint8Array.from(bytes), ...rest });
 const payload = n => Uint8Array.from({ length: n }, (_, i) => i * 7 + 1);
@@ -42,4 +42,9 @@ test('reports gaps, restarts, and keeps channels, directions and IDs apart', () 
     assert.equal(a.push({ ...third, ...other }).done, true);
   }
   assert.match(a.push(frame([0x10, 0, 0, 1, 0, 0, 1, 2])).error, /Longer than/);
+});
+
+test('frame counts for classic CAN and CAN FD', () => {
+  assert.deepEqual([1, 7, 8, 13, 14, 20, 4095].map(n => frameCount(n, false)), [1, 1, 2, 2, 3, 3, 586]);
+  assert.deepEqual([62, 63, 125, 126, 4095].map(n => frameCount(n, true)), [1, 2, 2, 3, 66]);
 });

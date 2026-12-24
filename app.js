@@ -1,4 +1,5 @@
 import { setupDecoder } from './decoder.js';
+import { setupCatalog } from './catalog.js';
 import { readAsc, writeAsc } from './asc.js';
 import { GsUsb, FEATURE, VID, PID, lenToDlc, dlcToLen } from './gs_usb.js';
 
@@ -106,6 +107,7 @@ function buildChannels(n) {
     sel.add(new Option(`CAN${ch + 1}`, ch));
   }
   sel.value = Math.min(settings.txChannel ?? 0, n - 1);
+  $('#catalog-channel').replaceChildren(...Array.from(sel.options, (o) => new Option(o.text, o.value)));
   refreshControls();
 }
 
@@ -133,6 +135,10 @@ function refreshControls() {
   $('#tx-cycle').disabled = !canSend && !cyclicTimer;
   $('#connect').hidden = !!gs;
   $('#disconnect').hidden = !gs;
+  // Both send forms use the same channel.
+  $('#catalog-channel').value = $('#tx-ch').value;
+  $('#catalog-channel').disabled = !!cyclicTimer;
+  catalog.refresh();
 }
 
 function setBadge(ch, state, txerr, rxerr) {
@@ -481,6 +487,7 @@ function startCyclic() {
   }, period);
   $('#tx-cycle').textContent = 'Stop cyclic';
   $('#tx-cycle').classList.add('active');
+  refreshControls();
 }
 function stopCyclic() {
   if (cyclicTimer) clearInterval(cyclicTimer);
@@ -526,6 +533,10 @@ $('#disconnect').addEventListener('click', () => disconnect());
 $('#tx-send').addEventListener('click', sendOnce);
 $('#tx-cycle').addEventListener('click', () => (cyclicTimer ? stopCyclic() : startCyclic()));
 $('#tx-ch').addEventListener('change', () => { settings.txChannel = +$('#tx-ch').value; saveSettings(); refreshControls(); });
+$('#catalog-channel').addEventListener('change', () => {
+  $('#tx-ch').value = $('#catalog-channel').value;
+  $('#tx-ch').dispatchEvent(new Event('change'));
+});
 $('#tx-preset').addEventListener('change', (e) => applyPreset(e.target.value));
 ['#tx-id', '#tx-data'].forEach((s) => $(s).addEventListener('input', () => { $('#tx-preset').value = ''; $('#tx-delete').hidden = true; }));
 ['#tx-ext', '#tx-fd', '#tx-brs', '#tx-rtr', '#tx-counter'].forEach((s) => $(s).addEventListener('change', syncTxChecks));
@@ -593,7 +604,48 @@ $('#asc-close').addEventListener('click', () => setFile(null));
 $('#dump-filter').addEventListener('input', rerender);
 
 // ---------- start ----------
+function sendState(frame) {
+  const ch = +$('#tx-ch').value, mode = gs?.channels[ch]?.mode ?? 0;
+  let reason = '';
+  if (cyclicTimer) reason = 'Stop cyclic sending first.';
+  else if (!gs) reason = 'Connect the adapter to send.';
+  else if (!isStarted(ch)) reason = 'Start this channel to send.';
+  else if (mode & FEATURE.LISTEN_ONLY) reason = 'This channel is listen only.';
+  else if (frame?.fd && !(mode & FEATURE.FD)) reason = 'Start this channel with CAN FD to send this message.';
+  return { ch, channel: `CAN${ch + 1}`, reason, cyclic: !!cyclicTimer };
+}
+const catalog = setupCatalog({
+  state: sendState,
+  async send(frame) {
+    const { ch, channel, reason } = sendState(frame);
+    if (reason) throw new Error(reason);
+    if (sending) throw new Error('Another frame is being sent.');
+    sending = true;
+    try {
+      await gs.send(ch, frame);
+      return `Sent 0x${hex(frame.id, frame.ext ? 8 : 3)} on ${channel} at ${new Date().toLocaleTimeString()}`;
+    } finally {
+      sending = false;
+    }
+  },
+  prepare(frame) {
+    $('#tx-preset').value = '';
+    $('#tx-delete').hidden = true;
+    $('#tx-id').value = hex(frame.id, frame.ext ? 8 : 3);
+    $('#tx-data').value = hexBytes(frame.data);
+    $('#tx-ext').checked = frame.ext;
+    $('#tx-fd').checked = frame.fd;
+    $('#tx-brs').checked = frame.brs;
+    $('#tx-rtr').checked = $('#tx-counter').checked = false;
+    counter = 0;
+    syncTxChecks();
+    txStatus('Copied from the DBC');
+    $('.send').scrollIntoView({ block: 'center' });
+    $('#tx-data').focus({ preventScroll: true });
+  },
+});
 const { interpret, editFrame, track, trackAll } = setupDecoder({
+  catalog,
   history: () => ({ recent: lines, file: imported?.frames ?? [] }),
   refresh: () => imported ? showFilePage() : rerender(),
   example: text => {
