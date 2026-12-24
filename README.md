@@ -108,6 +108,11 @@ Signal names contain the decimal codes of all enclosing functions, e.g. `F1_F16_
 Layouts with a 0-byte code or length leave that signal out of the DBC and record its size in the message comment.
 Nested multiplexers from other tools are not supported.
 
+Function layouts come back from other tools. The editor rebuilds them from the multiplexing, so changed code ranges and
+renamed, added or removed signals are kept, even if the message comment is lost. The comment is only needed for 0-byte codes or lengths.
+A new signal has to take whole bytes inside one function. Otherwise the message opens as fixed signals or, if it is nested,
+the editor names the signal that does not fit.
+
 ### Long messages
 
 A message can be up to 4095 bytes long. The **CAN FD** checkbox at the top of a message decides how it travels, nothing else

@@ -52,8 +52,8 @@ function cases(s) {
   return [[n, n]];
 }
 
-// The DBC carries the selector, byte fields and value tables. The comment only
-// identifies this editor layout and records ranges even for empty functions.
+// The DBC carries the selector, byte fields and value tables. The comment identifies
+// this editor layout and records what the signals cannot, see restoreFunctions.
 // A function has byte fields or a nested layout { signals, functions } that starts
 // at its first payload byte. Header positions are relative to their own layout.
 // Version 2 marks nested layouts, which export as extended multiplexing. Version 3 marks
@@ -129,46 +129,139 @@ function layoutMarker(m) {
   return 'CANhans_Functions_v' + version + ':' + JSON.stringify(version === 3 ? headerRows(m) : functionRows(m));
 }
 
-function restoreFunctions(m) {
+// The comment as { code, length, little, rows }. Versions 1 and 2 leave the header sizes to the signals.
+function readMarker(version, text) {
+  const layout = spec => {
+    const [code, length, little, rows] = version === '3' ? spec : [undefined, undefined, 0, spec];
+    return { code, length, little: !!little, rows: rows.map(([code, end, nested, name]) =>
+      ({ code, end: end ?? code, name: name && decodeURIComponent(name), nested: nested ? layout(nested) : undefined })) };
+  };
+  try { return layout(JSON.parse(text)); } catch { return undefined; }
+}
+
+// Rebuilds the functions from the multiplexing, so changes made in other tools count. The comment adds what
+// a DBC cannot express: header parts of 0 bytes, ranges of functions without signals and the order.
+// selectors names the multiplexer of each signal with a SG_MUL_VAL_ record.
+function restoreFunctions(m, selectors) {
   const match = m.comment?.match(functionMarker);
-  if (!match) return;
-  const rows = JSON.parse(m.comment.slice(match.index + match[0].length));
-  m.comment = m.comment.slice(0, match.index).trimEnd();
-  const payload = new Set(m.signals);
-  function restore(spec, prefix, base, mux) {
-    const [codeBytes, lengthBytes, little, rows] = match[1] === '3' ? spec : [1, 1, 0, spec];
-    const omitted = functionHeader(codeBytes, lengthBytes, !!little);
-    const header = ['FunctionCode', 'PayloadLength'].map((name, i) => {
-      if (!omitted[i].bits) return omitted[i];
-      const s = m.signals.find(s => s.name === prefix + name);
-      check(s && s.mux === mux + (i ? '' : 'M'), 'Invalid function header');
-      payload.delete(s);
-      const { ranges, ...rest } = s;
-      return { ...rest, name, start: s.start - base * 8, mux: i ? '' : 'M' };
+  const spec = match && readMarker(match[1], m.comment.slice(match.index + match[0].length));
+  if (match) m.comment = m.comment.slice(0, match.index).trimEnd();
+  const switches = m.signals.filter(s => s.mux.endsWith('M'));
+  // Without the comment, only the header names tell a function layout from other multiplexing.
+  const isHeader = s => s.name.endsWith('FunctionCode');
+  const length = m.signals.some(s => s.name.endsWith('PayloadLength'));
+  if (!spec && !(switches.length && length && switches.every(isHeader))) return;
+  // Without a record, names tell which of several selectors a signal belongs to.
+  const parentOf = s => {
+    if (selectors.has(s)) return switches.find(other => other.name === selectors.get(s));
+    if (!/^m\d/.test(s.mux)) return undefined;
+    const above = switches.filter(other => {
+      const prefix = other.name.slice(0, -'FunctionCode'.length);
+      return other !== s && isHeader(other) && s.name.startsWith(prefix) && /^F\d+_/.test(s.name.slice(prefix.length));
     });
-    const layout = { signals: header };
-    const start = base + headerSize(layout);
-    layout.functions = rows.map(([code, end, children, name]) => {
-      const inside = codeBytes ? 'm' + code : mux;
-      const path = prefix + 'F' + code + '_';
-      const fn = { code, end, name: codeBytes ? header[0].values[code] : decodeURIComponent(name), fields: [] };
-      if (children) fn.nested = restore(children, path, start, inside);
-      else for (const s of payload) {
-        if (!s.name.startsWith(path)) continue;
-        check(s.mux === inside && s.bits % 8 === 0 && s.start % 8 === (s.little ? 0 : 7), 'Invalid function byte');
-        payload.delete(s);
-        fn.fields.push({
-          index: Math.floor(s.start / 8) - start, name: s.name.slice(path.length), comment: s.comment,
-          size: s.bits / 8, little: s.little, signed: s.signed, float: !!s.float, factor: s.factor, offset: s.offset, unit: s.unit,
-          labels: Object.entries(s.values).map(([v, label]) => ({ value: +v, label })),
-        });
-      }
-      return fn;
+    return above.sort((x, y) => y.name.length - x.name.length)[0] ?? switches.find(other => other !== s && other.mux === 'M');
+  };
+  const parents = new Map(m.signals.map(s => [s, parentOf(s)]));
+  try { Object.assign(m, buildLayout(m, parents, spec)); }
+  catch (e) {
+    if (!(e instanceof Misfit)) throw e;
+    // One level can still be shown as fixed signals. More levels need the function layout.
+    if (switches.length > 1) throw new Error(e.message);
+  }
+}
+class Misfit extends Error {}
+
+function buildLayout(m, parents, spec) {
+  const used = new Set();
+  const misfit = s => { throw new Misfit(m.name + ' / ' + s.name + ': This signal does not fit the function codes. ' +
+    'It needs whole bytes inside one function, after its code and length'); };
+  // The first byte of a signal that takes whole bytes. One byte is the same in both byte orders.
+  const byteOf = s => s.bits % 8 ? NaN : s.start % 8 === (s.little ? 0 : 7) ? s.start >> 3 : NaN;
+  const rangesOf = (s, rows) => {
+    if (s.ranges) return s.ranges;
+    const code = parseInt(s.mux.slice(1));
+    return [[code, rows.find(r => r.code === code)?.end ?? code]];
+  };
+
+  // scope holds the signals that are present whenever this layout is.
+  function build(scope, spec, prefix, base, depth) {
+    const coded = spec?.code !== 0;
+    const selector = coded ? scope.find(s => s.mux.endsWith('M') && byteOf(s) === base && s.bits <= 32) : undefined;
+    if (coded && !selector) misfit(scope[0] ?? m.signals[0]);
+    const codeBytes = selector ? selector.bits / 8 : 0;
+    const counted = spec?.length === 0 ? undefined : scope.find(s => s !== selector && byteOf(s) === base + codeBytes && s.bits <= 32 &&
+      (s.name.endsWith('PayloadLength') || (spec && !s.mux.endsWith('M') && coded)));
+    const wide = [selector, counted].find(s => s?.bits > 8) ?? selector ?? counted;
+    const little = wide ? wide.little : spec.little;
+    if (counted?.bits > 8 && counted.little !== little) misfit(counted);
+    const signals = functionHeader(codeBytes, counted ? counted.bits / 8 : 0, little).map((part, i) => {
+      const { ranges, ...found } = [selector, counted][i] ?? {};
+      if (found.name) used.add([selector, counted][i]);
+      return { ...found, ...part, ...(found.name && { signed: found.signed, float: found.float, factor: found.factor,
+        offset: found.offset, unit: found.unit, comment: found.comment, values: found.values }) };
     });
+    const layout = { signals, functions: [] };
+    const payload = base + headerSize(layout);
+    const rest = scope.filter(s => s !== selector && s !== counted);
+
+    if (!coded) {
+      const [row] = spec.rows;
+      layout.functions.push(fill({ code: row.code, end: null, name: row.name }, rest, row, prefix, payload, depth));
+      return layout;
+    }
+    if (rest.length) misfit(rest[0]);
+    const rows = spec?.rows ?? [], names = selector.values;
+    const children = m.signals.filter(s => parents.get(s) === selector).map(s => ({ s, ranges: rangesOf(s, rows) }));
+    // Signals can cover different ranges. Every stretch with the same signals becomes one function.
+    const edges = [...new Set(children.flatMap(c => c.ranges.flatMap(([a, b]) => [a, b + 1])))].sort((a, b) => a - b);
+    const found = [];
+    for (const [i, code] of edges.slice(0, -1).entries()) {
+      const inside = children.filter(c => c.ranges.some(([a, b]) => code >= a && code <= b)).map(c => c.s);
+      if (inside.length) found.push({ code, end: edges[i + 1] - 1, inside });
+    }
+    // Functions without signals exist only as names.
+    const covered = code => found.some(f => code >= f.code && code <= f.end);
+    const empty = Object.keys(names).map(Number).filter(code => code >= 0 && !covered(code));
+    for (const code of empty) {
+      const next = Math.min(...[...found.map(f => f.code), ...empty].filter(c => c > code));
+      found.push({ code, end: Math.min(rows.find(r => r.code === code)?.end ?? code, next - 1), inside: [] });
+    }
+    const place = f => { const i = rows.findIndex(r => r.code === f.code); return i < 0 ? rows.length : i; };
+    found.sort((a, b) => place(a) - place(b) || a.code - b.code);
+    for (const { code, end, inside } of found) {
+      const row = rows.find(r => r.code === code) ?? rows.find(r => code >= r.code && code <= r.end);
+      const fn = { code, end: end === code ? null : end, name: names[code] ?? 'Function_' + hex(code) };
+      layout.functions.push(fill(fn, inside, row, prefix, payload, depth));
+    }
     return layout;
   }
-  Object.assign(m, restore(rows, '', 0, ''));
-  check(!payload.size, 'Invalid function byte');
+
+  function fill(fn, scope, row, prefix, payload, depth) {
+    fn.fields = [];
+    const path = prefix + 'F' + fn.code + '_';
+    if (scope.some(s => s.mux.endsWith('M')) || row?.nested?.code === 0) {
+      fn.nested = build(scope, row?.nested, path, payload, depth + 1);
+      return fn;
+    }
+    const names = new Set();
+    for (const s of scope) {
+      const index = byteOf(s) - payload;
+      if (!(index >= 0)) misfit(s);
+      used.add(s);
+      // Export adds the codes in front of the name. They can be missing or outdated after changes elsewhere.
+      const short = s.name.startsWith(path) ? s.name.slice(path.length) : s.name.replace(new RegExp(`^(?:F\\d+_){1,${depth}}`), '');
+      const name = identifier.test(short) && !names.has(short) ? short : s.name;
+      names.add(name);
+      fn.fields.push({ index, name, comment: s.comment, size: s.bits / 8, little: s.little, signed: s.signed, float: !!s.float,
+        factor: s.factor, offset: s.offset, unit: s.unit, labels: Object.entries(s.values).map(([v, label]) => ({ value: +v, label })) });
+    }
+    return fn;
+  }
+
+  const layout = build(m.signals.filter(s => !parents.get(s)), spec, '', 0, 1);
+  const lost = m.signals.find(s => !used.has(s));
+  if (lost) misfit(lost);
+  return layout;
 }
 
 function validateFunctions(m) {
@@ -330,7 +423,7 @@ export function validate(messages) {
 }
 
 export function readDbc(text) {
-  const messages = [], byId = new Map(), extras = [];
+  const messages = [], byId = new Map(), extras = [], selectors = new Map();
   let m;
   for (const [index, raw] of text.replace(/\r/g, '').split('\n').entries()) {
     const line = raw.trim().replace(/^CM_\s+(SG_|BO_)\s+/, 'CM_ $1 ');
@@ -360,6 +453,8 @@ export function readDbc(text) {
       const msg = byId.get(+range[1]);
       const signal = msg?.signals.find(s => s.name === range[2]);
       if (!signal || !msg.signals.some(s => s.mux.endsWith('M') && s.name === range[3])) fail();
+      if (selectors.has(signal) && selectors.get(signal) !== range[3]) fail();
+      selectors.set(signal, range[3]);
       signal.ranges = range[4].split(',').map(pair => {
         const bounds = pair.trim().match(/^(\d+)\s*-\s*(\d+)$/);
         if (!bounds || +bounds[1] > +bounds[2]) fail();
@@ -397,7 +492,7 @@ export function readDbc(text) {
     } else s.float = /^:\s*[12]/.test(value);
   }
   for (const msg of messages) {
-    restoreFunctions(msg);
+    restoreFunctions(msg, selectors);
     if (msg.comment?.endsWith(segmentedMarker)) {
       if (msg.size <= frameSize(msg)) msg.segmented = true;
       msg.comment = msg.comment.slice(0, -segmentedMarker.length).trimEnd();

@@ -181,7 +181,8 @@ test('nested export is extended multiplexing and flat layouts keep their format'
   assert.match(text, /SG_MUL_VAL_ 1368 F1_F16_FunctionCode F1_FunctionCode 16-16;/);
   assert.match(text, /CANhans_Functions_v2:/);
   assert.match(writeDbc(demo().filter(m => m.id === 0x557)), /CANhans_Functions_v1:\[\[1,null\],\[16,31\]\]"/);
-  assert.throws(() => readDbc(text.replace(/^CM_ BO_.*$/m, '')), /Nested multiplexers|Multiple multiplexers/);
+  // The comment is not needed to read it again.
+  assert.equal(writeDbc(readDbc(text.replace(/^CM_ BO_.*$/m, ''))), text);
   const both = gateway();
   both.functions[0].fields.push({ index: 0, name: 'X', comment: '', labels: [] });
   assert.throws(() => validate([both]), /either byte fields or nested/);
@@ -297,4 +298,99 @@ test('fields take several bytes with sign, order, scaling, float and labels', ()
   assert.throws(() => validate([m]), /unique values from -32768 to 32767/);
   fields[4] = f(61, 2, 'Outside');
   assert.throws(() => validate([m]), /outside message/);
+});
+
+// What other tools may do to a file: reorder signals and value labels, or drop the message comment.
+const reorder = text => text.replace(/(?:^ SG_ .*\r\n)+/gm, block => block.trimEnd().split('\r\n').sort().reverse().join('\r\n') + '\r\n')
+  .replace(/^(VAL_ \d+ \w+) (.*);/gm, (all, head, pairs) => head + ' ' + pairs.match(/-?\d+ "[^"]*"/g).reverse().join(' ') + ' ;');
+const uncomment = text => text.replace(/^CM_ BO_.*\r\n/gm, '');
+const sorted = messages => messages.map(m => JSON.stringify(m, (k, v) =>
+  k === 'fields' ? v.toSorted((a, b) => a.index - b.index) : k === 'functions' ? v.toSorted((a, b) => a.code - b.code) : ['range', 'values'].includes(k) || v === '' ? undefined : v));
+
+test('function layouts survive other tools', () => {
+  const text = writeDbc([gateway()]);
+  const original = sorted(readDbc(text));
+  assert.deepEqual(sorted(readDbc(reorder(text))), original);
+  assert.deepEqual(sorted(readDbc(uncomment(reorder(text)))), original);
+  // Nested selectors written as M, as cantools does, and no extended multiplexing records at all.
+  assert.deepEqual(sorted(readDbc(text.replace(/ m\d+M /g, ' M '))), original);
+  assert.deepEqual(sorted(readDbc(text.replace(/^SG_MUL_VAL_.*\r\n/gm, ''))), original);
+  assert.deepEqual(sorted(readDbc(text.replace(/CANhans_Functions_v2:[^"]*/, 'CANhans_Functions_v2:[[1,'))), original);
+});
+
+test('changes to function layouts in other tools are kept', () => {
+  const text = writeDbc(demo().filter(m => m.id === 0x557));
+  const functions = changed => readDbc(changed)[0].functions;
+  const names = fn => fn.fields.map(f => f.name);
+  // A wider range, first for both signals and then for one of them.
+  assert.deepEqual(functions(text.replaceAll('16-31;', '16-47;')).map(f => [f.code, f.end, f.name]), [[1, null, 'Pairing'], [16, 47, 'Power']]);
+  const split = functions(text.replace('F16_PowerMode FunctionCode 16-31;', 'F16_PowerMode FunctionCode 16-47;'));
+  assert.deepEqual(split.map(f => [f.code, f.end, f.name]), [[1, null, 'Pairing'], [16, 31, 'Power'], [32, 47, 'Function_20']]);
+  assert.deepEqual(split.slice(1).map(names), [['PowerMode', 'BatteryPercent'], ['PowerMode']]);
+  // Several single values.
+  assert.deepEqual(functions(text.replaceAll('16-31;', '16-16, 20-21;')).map(f => [f.code, f.end]), [[1, null], [16, null], [20, 21]]);
+  // Renamed, added and removed signals.
+  assert.deepEqual(names(functions(text.replaceAll('F1_Attempts', 'Tries'))[0]), ['PairingStatus', 'Connection', 'Tries', 'DeviceID']);
+  const added = text.replace(' SG_ F16_BatteryPercent', ' SG_ Extra m5 : 32|16@1- (0.5,0) [0|0] "V" Vector__XXX\r\n SG_ F16_BatteryPercent');
+  assert.deepEqual(functions(added).map(f => [f.code, f.name, f.fields.length]), [[1, 'Pairing', 4], [16, 'Power', 2], [5, 'Function_5', 1]]);
+  assert.deepEqual(names(functions(added)[2]), ['Extra']);
+  const removed = text.replace(/^.*\bF16_.*\r\n/gm, '');
+  assert.deepEqual(functions(removed).map(f => [f.name, f.fields.length]), [['Pairing', 4], ['Power', 0]]);
+  assert.deepEqual(functions(removed.replace(/ 16 "Power"/, '')).map(f => f.name), ['Pairing']);
+  // A new code changes the function, not the name of its signals.
+  const moved = text.replace(/ m1 :/g, ' m7 :').replace(' 1 "Pairing"', ' 7 "Pairing"');
+  assert.deepEqual(functions(moved).map(f => [f.code, f.name]), [[16, 'Power'], [7, 'Pairing']]);
+  assert.deepEqual(names(functions(moved)[1]), ['PairingStatus', 'Connection', 'Attempts', 'DeviceID']);
+  for (const file of [added, moved, removed]) assert.deepEqual(sorted(readDbc(writeDbc(readDbc(file)))), sorted(readDbc(file)));
+});
+
+test('signals that do not fit a function layout are never dropped', () => {
+  const bit = (text, mux) => text.replace(' SG_ FunctionCode', ` SG_ Flag${mux} : 63|1@1+ (1,0) [0|0] "" Vector__XXX\r\n SG_ FunctionCode`);
+  // One level opens as fixed signals with everything in it.
+  const flat = writeDbc(demo().filter(m => m.id === 0x557));
+  const [m] = readDbc(bit(flat, ' m16'));
+  assert.equal(m.functions, undefined);
+  assert.equal(m.signals.length, 9);
+  assert.match(decode(m, data(0, 16, 0, 2, 1, 90, 0, 128)), /Flag=1 .*BatteryPercent=90$/);
+  // More levels name the signal that is in the way.
+  assert.throws(() => readDbc(bit(writeDbc([gateway()]), '')), /Gateway \/ Flag: .*whole bytes/);
+});
+
+test('ordinary multiplexing of other tools stays as it is', () => {
+  const text = 'BO_ 1 A: 8 X\n SG_ Mode M : 0|8@1+ (1,0) [0|0] "" X\n SG_ PayloadLength : 8|8@1+ (1,0) [0|0] "" X\n SG_ Speed m1 : 16|8@1+ (1,0) [0|0] "" X\n';
+  const [m] = readDbc(text);
+  assert.equal(m.functions, undefined);
+  assert.deepEqual(m.signals.map(s => s.name), ['Mode', 'PayloadLength', 'Speed']);
+  assert.throws(() => readDbc(text.replace('m1', 'm1M')), /Multiple multiplexers|Nested multiplexers/);
+});
+
+test('random function layouts survive export and reordering', () => {
+  let seed = 7;
+  const random = n => (seed = (seed * 48271) % 2147483647) % n;
+  function layout(size, depth) {
+    const code = random(5) ? 1 + random(2) : 0, length = random(5) ? 1 + random(2) : 0, little = !random(3);
+    const node = { signals: functionHeader(code, length, little), functions: [] };
+    const free = size - code - length;
+    for (let i = 0, at = 1; i < (code ? 1 + random(4) : 1); i++) {
+      const end = at + (code && !random(3) ? random(9) : 0);
+      const fn = { code: at, end: end === at ? null : end, name: 'Name ' + i, fields: [] };
+      if (depth < 3 && free > 8 && !random(3)) fn.nested = layout(free, depth + 1);
+      else for (let index = random(2); index < Math.min(free, 12);) {
+        const bytes = 1 + random(3);
+        if (index + bytes > free) break;
+        if (random(4)) fn.fields.push({ index, name: ['Speed', 'F1_Mode', 'PayloadLength', 'FunctionCode', 'Value'][random(5)] + '_' + index, comment: '', labels: [],
+          size: bytes, little: bytes === 1 || !random(2), signed: !random(2), float: false, factor: 1, offset: 0, unit: '' });
+        index += bytes;
+      }
+      node.functions.push(fn);
+      at = end + 1 + random(3);
+    }
+    return node;
+  }
+  for (let i = 0; i < 1500; i++) {
+    const m = { id: 1, ext: false, name: 'Random', size: 32, fd: true, ...layout(32, 1) };
+    const text = writeDbc([m]);
+    assert.equal(writeDbc(readDbc(text)), text);
+    assert.deepEqual(sorted(readDbc(reorder(text))), sorted(readDbc(text)), text);
+  }
 });
