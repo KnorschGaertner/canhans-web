@@ -1,8 +1,9 @@
 // Lists every function and message of the loaded DBC and sends them with entered values.
-import { decode, fieldSignal, headerSize, hasCode, hasLength, hex, isSegmented, sizeOfField } from './dbc.js';
+import { decodeTree, fieldSignal, headerSize, hasCode, hasLength, hex, isSegmented, sizeOfField } from './dbc.js';
 import { encodeFunction, pack, toRaw } from './encode.js';
 import { splitMessage } from './isotp.js';
 import { dlcToLen, lenToDlc } from './gs_usb.js';
+import { showDecoded } from './tree.js';
 
 const replyKey = 'canhans.replies';
 function readReplies() {
@@ -244,7 +245,7 @@ export function setupCatalog({ state, send, stop, prepare }) {
       $('bytes').textContent = bytesText(data);
       const count = frame.split?.frames.length;
       $('count-frames').textContent = count ? data.length + ' bytes in ' + count + (fd ? ' CAN FD' : ' classic CAN') + (count === 1 ? ' frame' : ' frames') : '';
-      $('decoded').textContent = decode(m, data);
+      showDecoded($('decoded'), decodeTree(m, data));
     } catch (e) {
       $('bytes').textContent = '';
       $('decoded').textContent = e.message;

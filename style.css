@@ -125,12 +125,27 @@ input:disabled, select:disabled { opacity: 0.6; }
 
 footer { padding: 6px 24px 24px; max-width: 1400px; margin: 0 auto; }
 
-#database .check { padding: 0; }
 #dbc-error:not(:empty) { margin-top: 10px; color: var(--accent); }
-.dump-body .decoded { color: #94dfc0; margin: 1px 0 5px 16px; padding-left: 10px; border-left: 2px solid #37775e; white-space: normal; overflow-wrap: anywhere; max-width: min(1120px, 75vw); }
-.dump-body .inspectable:hover { background: #ffffff0d; }
-#database { scroll-margin-top: 85px; }
+/* Lines of the candump and the message below an open one */
 .dump-body .inspectable { cursor: pointer; }
+.dump-body > :not(.empty)::before { content: '  '; }
+.dump-body .inspectable::before { content: '▸ '; color: #7b8088; }
+.dump-body .inspectable.open::before { content: '▾ '; color: #94dfc0; }
+.dump-body .member { background: #94dfc014; box-shadow: inset 2px 0 #37775e; }
+.dump-body .details { cursor: auto; color: var(--dump-text); margin: 4px 0 10px 2ch; padding: 8px 12px; border-left: 2px solid #37775e; background: #ffffff08;
+  white-space: normal; overflow-wrap: anywhere; max-width: min(1120px, 75vw); }
+.dump-body .decoded { color: #94dfc0; }
+.dump-body .parts { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); column-gap: 2ch; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid #ffffff1a; }
+.dump-body .part { color: #7b8088; }
+.dump-body .part.current, .dump-body .part.joined { color: #94dfc0; }
+.dump-body .details button { margin-top: 8px; padding: 3px 9px; background: transparent; color: var(--dump-text); border-color: #ffffff33; }
+/* Decoded messages, see tree.js */
+.tree-line { white-space: pre-wrap; padding-left: var(--indent); text-indent: calc(-1 * var(--indent)); }
+.tree-line .value { color: #e9edf2; }
+.tree-line .note { color: #7b8088; }
+.tree-line.warn, .tree-line.warn .value { color: #ffc46b; }
+.dump-body .inspectable:not(.open):hover { background: #ffffff0d; }
+#database { scroll-margin-top: 85px; }
 
 /* Functions of the loaded DBC on the left, their values and the frame on the right */
 #catalog-panel { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }

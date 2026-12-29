@@ -217,15 +217,15 @@ test('a frame from the analyzer opens its function and applies back', async () =
   await open('index.html');
   // The analyzer keeps the popup handle. Load the editor in it and read it from here.
   await run(`const real = window.open; window.open = (...a) => window.popup = real.apply(window, a); byId('demo').click();
-    for (let i = 0; i < 100 && !/Gateway/.test(document.body.innerText); i++) await new Promise(r => setTimeout(r, 50));
-    [...document.querySelectorAll('[title="Open this frame in the DBC editor"]')].find(d => d.textContent.includes('558')).click();
+    for (let i = 0; i < 100 && !document.querySelector('.inspectable'); i++) await new Promise(r => setTimeout(r, 50));
+    window.line = [...document.querySelectorAll('.inspectable')].find(d => d.textContent.includes('558')); line.click(); line.querySelector('.details button').click();
     for (let i = 0; i < 100 && !popup.document.querySelector('.cell'); i++) await new Promise(r => setTimeout(r, 50));`);
   assert.match(await run(`return popup.document.querySelector('.tree [aria-pressed=true]').textContent`), /0x02Door/);
   assert.match(await run(`return popup.document.querySelector('.cell.named').textContent`), /01DoorState/);
   await run(`const input = popup.document.getElementById('dbc-byte-name'); input.value = 'Hatch';
     input.dispatchEvent(new popup.Event('input', { bubbles: true })); popup.document.getElementById('dbc-apply').click();
     for (let i = 0; i < 100 && !/Hatch/.test(document.body.innerText); i++) await new Promise(r => setTimeout(r, 50));`);
-  assert.match(await run('return document.body.innerText'), /Payload={.*Hatch=Open \[1\]}}/);
+  assert.match(await run('return document.body.innerText'), /Payload:[^]*Hatch: Open \[1\]/);
   await run('popup.close()');
   await send('Page.bringToFront');
 });
@@ -609,12 +609,31 @@ test('long messages show only their data, one page at a time', async () => {
 test('the analyzer joins split messages and opens the joined data', async () => {
   await open('index.html');
   await run(`const real = window.open; window.open = (...a) => window.popup = real.apply(window, a); byId('demo').click();
-    for (let i = 0; i < 100 && !/Report/.test(document.body.innerText); i++) await new Promise(r => setTimeout(r, 50));`);
-  const rows = await run(`return [...document.querySelectorAll('.decoded')].map(d => d.textContent).filter(t => t.startsWith('Report'))`);
-  assert.equal(rows.length, 3);
-  assert.equal(rows[0], 'Report · 6 of 20 bytes');
-  assert.match(rows[2], /Length=16 · Temperature=21.5 degC · Humidity=45 · .*Status=Warning \[2\]$/);
-  await run(`[...document.querySelectorAll('.inspectable')].find(d => d.textContent.includes('559')).click();
+    for (let i = 0; i < 100 && !document.querySelector('.inspectable'); i++) await new Promise(r => setTimeout(r, 50));`);
+  await run(`window.linesOf = id => [...document.querySelectorAll('.inspectable')].filter(d => d.firstChild.data.includes(' ' + id + ' '));
+    window.shown = () => [...document.querySelectorAll('.details .decoded')].map(d => d.innerText);
+    window.parts = () => [...document.querySelectorAll('.details .part')].map(p => p.textContent)`);
+  // The candump shows only frames until one is clicked.
+  assert.deepEqual(await run('return shown()'), []);
+  await run(`linesOf('559')[1].click()`);
+  assert.deepEqual(await run('return parts()'), ['First', 'Consecutive', 'Last', 'Joined']);
+  assert.equal(await run(`return document.querySelector('.part.current').textContent`), 'Consecutive');
+  assert.equal(await run(`return document.querySelectorAll('.member').length`), 3);
+  // Indented lines like YAML. Bytes without a definition share one.
+  assert.deepEqual(await run('return shown()'), [['Report:', '  FunctionCode: 0x0001 (Snapshot)', '  Length: 16', '  Temperature: 21.5 degC', '  Humidity: 45',
+    '  Bytes 8–19: ' + Array(12).fill('00').join(' '), '  Status: Warning [2]'].join('\n')]);
+  // Another frame of the same message moves it there, and a second click closes it.
+  await run(`linesOf('559')[2].click()`);
+  assert.deepEqual(await run(`return linesOf('559').map(d => !!d.querySelector('.details'))`), [false, false, true]);
+  await run(`linesOf('559')[2].click()`);
+  assert.deepEqual(await run(`return [shown().length, document.querySelectorAll('.member').length]`), [0, 0]);
+  // Several messages can stay open, also after the list is drawn again.
+  await run(`linesOf('555')[0].click(); linesOf('558')[0].click(); document.getElementById('dump-ascii').click()`);
+  const lines = await run('return shown()');
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /^Sensor:\n  State: Active  # Operating mode\n  Temperature: /);
+  assert.match(lines[1], /\n  Payload:\n    FunctionCode: .*\n    Length: \d+\n    Payload:\n      FunctionCode: /);
+  await run(`linesOf('559')[0].click(); linesOf('559')[0].querySelector('.details button').click();
     for (let i = 0; i < 100 && !popup.document.querySelector('.cell'); i++) await new Promise(r => setTimeout(r, 50));`);
   assert.equal(await run(`return popup.document.getElementById('dbc-sample').value`),
     '00 01 00 10 00 D7 2D 00 00 00 00 00 00 00 00 00 00 00 00 02');
@@ -691,7 +710,7 @@ test('the catalog finds functions, computes the bytes and sends them', async () 
     view = await run('return see()');
     assert.equal(view.title, 'Pairing');
     assert.match(view.bytes, /^00 01 00 0\d 02 01/);
-    assert.match(view.decoded, /PairingStatus=Pairing pending \[2\] · Connection=Online \[1\]/);
+    assert.match(view.decoded, /PairingStatus: Pairing pending \[2\].*Connection: Online \[1\]/);
     await run(`cat('send').click(); await wait(() => cat('feedback').textContent)`);
     assert.match((await run('return see()')).feedback, /^Sent 0x557 on CAN1/);
     const [first] = await run('return sent');
@@ -717,8 +736,9 @@ test('the catalog finds functions, computes the bytes and sends them', async () 
     const second = await run('return sent[1]');
     assert.deepEqual([second.id, second.dlc, second.flags], [0x558, 10, 6]);
     assert.match(second.data, /^00010006100401022a370000/);
-    // The confirmed frame appears decoded in the log.
-    await run(`document.getElementById('asc-close').click(); await wait(() => /Temperature=42 .*Humidity=55/.test(document.querySelector('.dump-body').textContent))`);
+    // The confirmed frame is in the log and can be decoded there.
+    await run(`document.getElementById('asc-close').click(); await wait(() => document.querySelector('.inspectable'));
+      document.querySelector('.inspectable:last-child').click(); await wait(() => /Temperature: 42.*Humidity: 55/.test(document.querySelector('.details').textContent))`);
 
     // A failed transfer is reported.
     await run(`failNext = true; cat('send').click(); await wait(() => cat('feedback').textContent.includes('failed'))`);
@@ -752,10 +772,25 @@ test('the catalog finds functions, computes the bytes and sends them', async () 
     [feedback, data] = await run('window.receiver = 1;' + start);
     assert.match(feedback, /^Sent 0x559 in 3 frames/);
     assert.deepEqual(data.map(d => d.slice(0, 16)), long);
-    await run(`await wait(() => [...document.querySelectorAll('.decoded')].some(d => /Temperature=21.5 degC .*Humidity=45/.test(d.textContent)))`);
+    await run(`document.querySelector('.inspectable:last-child').click(); await wait(() => /Temperature: 21.5 degC.*Humidity: 45/.test(document.querySelector('.inspectable:last-child .details').textContent))`);
     await run(`set('Payload length', 90)`);
     [feedback, data] = await run(start);
     assert.match(feedback, /in 14 frames/);
+    // An open message fills up while its frames arrive, stays in view and shortens a long list.
+    await option('reply', '');
+    await option('gap', '40');
+    const growing = await run(`document.getElementById('dump-clear').click(); cat('send').click();
+      await wait(() => document.querySelector('.inspectable')); document.querySelector('.inspectable').click();
+      const first = document.querySelector('.details').innerText;
+      await wait(() => cat('send').textContent !== 'Stop'); await wait(() => /Temperature/.test(document.querySelector('.details').innerText));
+      const box = document.getElementById('dump'), line = document.querySelector('.open').getBoundingClientRect();
+      return [first, [...document.querySelectorAll('.details .part')].map(p => p.textContent), document.querySelector('.details').innerText,
+        document.querySelectorAll('.member').length, line.top >= box.getBoundingClientRect().top - 1]`);
+    assert.match(growing[0], /Report · \d+ of 94 bytes/);
+    assert.deepEqual(growing[1], ['First', ...Array(5).fill('Consecutive'), '…', 'Last', 'Joined']);
+    assert.match(growing[2], /7 more consecutive frames/);
+    assert.deepEqual(growing.slice(3), [14, true]);
+    await option('reply', '7E8');
     // No answer, no acknowledgement and Stop end it with a reason.
     [feedback, data] = await run('window.receiver = 0;' + start);
     assert.deepEqual([feedback, data.length], ['No answer from the receiver', 1]);
@@ -785,7 +820,7 @@ test('the catalog finds functions, computes the bytes and sends them', async () 
     await run(`set('Temperature', '21.55')`);
     assert.match((await run('return see()')).decoded, /Temperature: Use steps of 0.1/);
     await run(`find('climate')`);
-    assert.match((await run('return see()')).decoded, /Temperature=42/);
+    assert.match((await run('return see()')).decoded, /Temperature: 42/);
     // Fixed signals and their data.
     await run(`find('0x555')`);
     assert.equal((await run('return see()')).title, 'Sensor');

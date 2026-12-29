@@ -1,5 +1,6 @@
-import { functionHeader, headerSize, hasCode, hasLength, findFunction, matchFunctions, decodeLevels, isSegmented, frameSize, maxSize, sizeOfField, rawRange, writeDbc, validate, key, hex, decode, positions, readDbcFile } from './dbc.js';
+import { functionHeader, headerSize, hasCode, hasLength, findFunction, matchFunctions, decodeLevels, isSegmented, frameSize, maxSize, sizeOfField, rawRange, writeDbc, validate, key, hex, decodeTree, positions, readDbcFile } from './dbc.js';
 import { frameCount } from './isotp.js';
+import { showDecoded } from './tree.js';
 
 const $ = id => document.getElementById('dbc-' + id);
 function el(parent, tag, text = '', cls = '') {
@@ -287,7 +288,7 @@ function previewData() {
   if (!data) preview.textContent = 'Enter up to ' + maxSize + ' hexadecimal bytes.';
   else if (!data.length) preview.textContent = 'Enter sample bytes to decode this message.';
   else if (m.functions) previewFunctions(m, data);
-  else preview.textContent = decode(m, data);
+  else showDecoded(preview, decodeTree(m, data));
 }
 // One line per function and byte, indented like the tree.
 function previewFunctions(m, data) {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { functionHeader, isSegmented, matchFunctions, readDbc, writeDbc, decode, key, validate } from '../dbc.js';
 import { readAsc } from '../asc.js';
+import { createAssembler } from '../isotp.js';
 
 const fixture = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const demo = () => readDbc(fixture('demo.dbc'));
@@ -18,6 +19,25 @@ test('demo matches ASC, including scaling, labels and descriptions', () => {
       'Packet · Counter=42 · Delta=-5 · Status=OK');
     assert.match(decode(sensor, data(1)), /Temperature=truncated/);
   }
+});
+
+test('the charging example decodes to a consistent story', () => {
+  const { frames } = readAsc(fixture('demo.asc')), messages = new Map(demo().map(m => [m.id, m]));
+  const assembler = createAssembler(), story = [];
+  for (const f of frames.filter(f => f.id >= 0x600 && f.id <= 0x620)) {
+    const m = messages.get(f.id), part = isSegmented(m) && assembler.push(f);
+    if (!part || part.done) story.push({ bytes: part ? part.transfer.total : f.len, text: decode(m, part ? part.transfer.data : f.data) });
+  }
+  assert.deepEqual(story.map(s => s.text.match(/\((PlugIn|Start|Overview|ModuleVoltages|ModuleTooHot|LimitCurrent|FaultCleared|Finished)\)/)?.[1]),
+    ['PlugIn', 'Start', 'Overview', 'ModuleVoltages', 'Overview', 'ModuleTooHot', 'LimitCurrent', 'Overview', 'FaultCleared', 'Overview', 'Finished']);
+  assert.deepEqual([story[3].bytes, story[5].bytes], [68, 76]);
+  const volts = [...story[3].text.matchAll(/Module_\d+=([\d.]+) V/g)].map(v => +v[1]);
+  assert.equal(volts.length, 32);
+  assert.ok(Math.abs(volts.reduce((a, b) => a + b) - story[2].text.match(/PackVoltage=([\d.]+)/)[1]) < 0.05);
+  assert.equal(volts.indexOf(Math.min(...volts)), 16);
+  assert.match(story[5].text, /NewFault.*Battery.*Severity=Power reduced \[2\] · Module=17 · Temperature=55.3 degC · Limit=55 degC.*Temperature_5s_ago=55.2 degC/);
+  assert.match(story.at(-1).text, /Target reached \[1\] · StateOfCharge=80 % · EnergyCharged=18.9 kWh/);
+  assert.ok(story.every(s => !/truncated|Unknown/i.test(s.text)));
 });
 
 test('legacy rules remain readable after export', () => {
