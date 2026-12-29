@@ -133,48 +133,16 @@ answer incoming long messages with flow control frames. DBC files keep the full 
 
 ### Define messages with an AI
 
-`mcp/server.mjs` is an [MCP](https://modelcontextprotocol.io) server. It lets an AI such as Claude read, define, check and
-save messages while you watch and edit in the DBC editor.
+Describe a message in a chat or hand over a data sheet, and an AI such as Claude defines it while you watch and edit in the DBC
+editor. For example: *Define message 0x321 with the speed in bytes 0 and 1, big endian, 0.1 km/h.*
 
-**To use it**, follow [Connect an AI](https://knorschgaertner.github.io/canhans-web/connect.html). It offers an extension for Claude Desktop
-and a command for Claude Code, Codex and others.
+1. Install the helper once with [Connect an AI](https://knorschgaertner.github.io/canhans-web/connect.html). It covers Claude Desktop, Claude Code, Codex and others.
+2. Write *Open the DBC editor* in a new chat, or choose **Connect to AI** in the open editor.
 
-**From a copy of this repository** it needs Node 22.7+, but no packages. Claude Code finds it through `.mcp.json` when started in this folder. To use it from anywhere:
+The helper is an MCP server on your computer. DBC files are not sent to the website, but your AI provider receives what the AI
+reads. It never sends CAN frames.
 
-```bash
-claude mcp add --scope user canhans-dbc -- node /path/to/canhans-web/mcp/server.mjs
-```
-
-Other clients take the same command: `{ "mcpServers": { "canhans-dbc": { "command": "node", "args": ["/path/to/canhans-web/mcp/server.mjs"] } } }`.
-
-Then ask, for example: *Open the DBC editor and define message 0x321 with the speed in bytes 0–1, big endian, 0.1 km/h.* You can
-also give it a data sheet or recorded frames. Changes appear in both directions right away, and definitions that are not valid
-are refused as a whole. **Use in analyzer** and **Save .dbc** work as usual.
-
-The AI opens the editor from this folder at `http://127.0.0.1:8155/editor.html#mcp` (the next free port if several sessions run).
-**Connect to AI** in the hosted editor connects it to the same server on your computer, together with the database that is open.
-The browser may ask once for access to local devices or apps. The hosted page is only the program: the database goes from the browser
-straight to the server on your computer, not to the website.
-
-The server runs as long as the AI session. It accepts only its own page and the hosted editor, and it never sends CAN frames.
-What the AI reads goes to the AI provider you use. `PORT` changes the first port, `NO_BROWSER=1` keeps it from opening a browser,
-and `EDITOR_URL=https://knorschgaertner.github.io/canhans-web/editor.html` makes it open the hosted editor. That is the default when
-`mcp/` and `dbc.js` are installed without the editor.
-
-**Updates:** the hosted editor is always current, the server is not. The editor shows **Update** when a newer server exists. It stays
-connected as long as both understand each other and otherwise asks for the update first.
-
-For a server release, raise `version` in `mcp/server.mjs` and `latest` in `editor.js`. A push to `main` packs
-the server with `tools/pack.mjs` and publishes it together with the site. If the exchange between them
-changes, also raise both `protocol` numbers, and raise `oldest` only if older servers can no longer work.
-
-To try the installation like a user, pack for a local address and serve the folder:
-
-```bash
-node tools/pack.mjs dist http://localhost:8010/editor.html && python3 -m http.server 8010 --bind 127.0.0.1
-```
-
-Then open `http://localhost:8010/connect.html`.
+**[The guide](docs/mcp.md)** has more examples, help with problems, all tools and settings, and how to develop and release the server.
 
 ### File compatibility
 
@@ -253,6 +221,7 @@ Then open `http://localhost:8000`.
 | `isotp.js` | splits, sends and joins long messages (ISO-TP) |
 | `connect.html`, `tools/pack.mjs` | installation guide for users, and the packages it offers |
 | `mcp/server.mjs`, `mcp/definition.mjs` | MCP server for the editor: tools, local page and the JSON format the AI uses |
+| `docs/mcp.md` | guide and reference for the MCP server |
 | `asc.js` | Vector ASC reader and writer |
 | `app.js`, `index.html`, `style.css` | the page; no build step, no dependencies |
 | `tools/webusb_selftest.mjs` | runs `gs_usb.js` against a real adapter through node-usb's WebUSB implementation |
