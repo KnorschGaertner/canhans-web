@@ -46,10 +46,123 @@ BO_ 1369 Report: 100 Vector__XXX
  SG_ F1_Humidity m1 : 48|8@1+ (1,0) [0|0] "" Vector__XXX
  SG_ F1_Status m1 : 152|8@1+ (1,0) [0|0] "" Vector__XXX
 
+BO_ 1536 Charging: 16 Vector__XXX
+ SG_ FunctionCode M : 7|16@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ PayloadLength : 23|16@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_Connector m1 : 32|8@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_StationPower m1 : 47|16@0+ (1,0) [0|0] "kW" Vector__XXX
+ SG_ F1_StationCurrent m1 : 63|16@0+ (1,0) [0|0] "A" Vector__XXX
+ SG_ F2_RequestedCurrent m2 : 39|16@0+ (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F2_TargetCharge m2 : 48|8@1+ (1,0) [0|0] "%" Vector__XXX
+ SG_ F3_MaxCurrent m3 : 39|16@0+ (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F3_Reason m3 : 48|8@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ F4_Reason m4 : 32|8@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ F4_StateOfCharge m4 : 40|8@1+ (1,0) [0|0] "%" Vector__XXX
+ SG_ F4_EnergyCharged m4 : 55|16@0+ (0.01,0) [0|0] "kWh" Vector__XXX
+ SG_ F4_Duration m4 : 71|16@0+ (1,0) [0|0] "s" Vector__XXX
+
+BO_ 1552 Battery: 100 Vector__XXX
+ SG_ FunctionCode M : 7|16@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ PayloadLength : 23|16@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_PackVoltage m1 : 39|16@0+ (0.1,0) [0|0] "V" Vector__XXX
+ SG_ F1_Current m1 : 55|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_Power m1 : 71|16@0- (0.1,0) [0|0] "kW" Vector__XXX
+ SG_ F1_StateOfCharge m1 : 87|16@0+ (0.1,0) [0|0] "%" Vector__XXX
+ SG_ F1_HottestModule m1 : 103|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_ColdestModule m1 : 119|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_Cooling m1 : 128|8@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ F2_Module_01 m2 : 39|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_02 m2 : 55|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_03 m2 : 71|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_04 m2 : 87|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_05 m2 : 103|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_06 m2 : 119|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_07 m2 : 135|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_08 m2 : 151|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_09 m2 : 167|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_10 m2 : 183|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_11 m2 : 199|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_12 m2 : 215|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_13 m2 : 231|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_14 m2 : 247|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_15 m2 : 263|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_16 m2 : 279|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_17 m2 : 295|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_18 m2 : 311|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_19 m2 : 327|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_20 m2 : 343|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_21 m2 : 359|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_22 m2 : 375|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_23 m2 : 391|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_24 m2 : 407|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_25 m2 : 423|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_26 m2 : 439|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_27 m2 : 455|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_28 m2 : 471|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_29 m2 : 487|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_30 m2 : 503|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_31 m2 : 519|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F2_Module_32 m2 : 535|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+
+BO_ 1568 FaultMemory: 120 Vector__XXX
+ SG_ FunctionCode M : 7|16@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ PayloadLength : 23|16@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_FunctionCode m1M : 39|8@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_PayloadLength m1 : 47|8@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_F16_FunctionCode m16M : 55|8@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_F16_PayloadLength m16 : 63|8@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_F16_F1_Severity m1 : 64|8@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_F16_F1_Module m1 : 72|8@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_F16_F1_Temperature m1 : 87|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Limit m1 : 103|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_PackVoltage m1 : 119|16@0+ (0.1,0) [0|0] "V" Vector__XXX
+ SG_ F1_F16_F1_Current m1 : 135|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_StateOfCharge m1 : 151|16@0+ (0.1,0) [0|0] "%" Vector__XXX
+ SG_ F1_F16_F1_OutsideTemperature m1 : 167|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_CoolingFan m1 : 183|16@0+ (1,0) [0|0] "rpm" Vector__XXX
+ SG_ F1_F16_F1_Odometer m1 : 199|32@0+ (0.1,0) [0|0] "km" Vector__XXX
+ SG_ F1_F16_F1_Temperature_60s_ago m1 : 231|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Temperature_55s_ago m1 : 247|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Temperature_50s_ago m1 : 263|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Temperature_45s_ago m1 : 279|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Temperature_40s_ago m1 : 295|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Temperature_35s_ago m1 : 311|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Temperature_30s_ago m1 : 327|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Temperature_25s_ago m1 : 343|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Temperature_20s_ago m1 : 359|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Temperature_15s_ago m1 : 375|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Temperature_10s_ago m1 : 391|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Temperature_5s_ago m1 : 407|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F1_F16_F1_Current_60s_ago m1 : 423|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_Current_55s_ago m1 : 439|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_Current_50s_ago m1 : 455|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_Current_45s_ago m1 : 471|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_Current_40s_ago m1 : 487|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_Current_35s_ago m1 : 503|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_Current_30s_ago m1 : 519|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_Current_25s_ago m1 : 535|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_Current_20s_ago m1 : 551|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_Current_15s_ago m1 : 567|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_Current_10s_ago m1 : 583|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F1_Current_5s_ago m1 : 599|16@0- (0.1,0) [0|0] "A" Vector__XXX
+ SG_ F1_F16_F2_Module m2 : 64|8@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_F16_F2_Voltage m2 : 79|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F1_F16_F2_Limit m2 : 95|16@0+ (0.001,0) [0|0] "V" Vector__XXX
+ SG_ F1_F32_FunctionCode m32M : 55|8@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_F32_PayloadLength m32 : 63|8@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ F1_F32_F1_SilentFor m1 : 71|16@0+ (1,0) [0|0] "ms" Vector__XXX
+ SG_ F2_Module m2 : 32|8@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ F2_Temperature m2 : 47|16@0- (0.1,0) [0|0] "degC" Vector__XXX
+ SG_ F2_ActiveFor m2 : 63|16@0+ (1,0) [0|0] "s" Vector__XXX
+
 CM_ SG_ 1365 State "Operating mode";
 CM_ BO_ 1367 "CANhans_Functions_v1:[[1,null],[16,31]]";
 CM_ BO_ 1368 "CANhans_Functions_v2:[[1,null,[[16,null,[[1,null],[2,null]]],[32,null]]],[2,null]]";
 CM_ BO_ 1369 "CANhans_ISOTP_v1 CANhans_Functions_v1:[[1,null]]";
+CM_ BO_ 1536 "Charging station and car agree on the charge CANhans_Functions_v1:[[1,null],[2,null],[3,null],[4,null]]";
+CM_ BO_ 1552 "High-voltage battery, 32 modules in series CANhans_ISOTP_v1 CANhans_Functions_v1:[[1,null],[2,null]]";
+CM_ SG_ 1552 F1_Current "Positive while charging";
+CM_ BO_ 1568 "Faults with the values at the moment they occurred CANhans_ISOTP_v1 CANhans_Functions_v2:[[1,null,[[16,null,[[1,null],[2,null]]],[32,null,[[1,null]]]]],[2,null]]";
 BA_DEF_ BO_ "VFrameFormat" ENUM "StandardCAN","ExtendedCAN","reserved","J1939PG","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","StandardCAN_FD","ExtendedCAN_FD";
 BA_DEF_ "BusType" STRING ;
 BA_DEF_DEF_ "VFrameFormat" "StandardCAN";
@@ -60,6 +173,9 @@ BA_ "VFrameFormat" BO_ 1366 14;
 BA_ "VFrameFormat" BO_ 1367 0;
 BA_ "VFrameFormat" BO_ 1368 14;
 BA_ "VFrameFormat" BO_ 1369 0;
+BA_ "VFrameFormat" BO_ 1536 14;
+BA_ "VFrameFormat" BO_ 1552 0;
+BA_ "VFrameFormat" BO_ 1568 14;
 VAL_ 1365 State 0 "Idle" 1 "Active";
 VAL_ 1366 Status 20299 "OK";
 VAL_ 1367 FunctionCode 1 "Pairing" 16 "Power";
@@ -73,6 +189,17 @@ VAL_ 1368 F1_F16_F2_DoorState 0 "Closed" 1 "Open";
 VAL_ 1368 F1_F32_Relay 0 "Off" 1 "On";
 VAL_ 1369 FunctionCode 1 "Snapshot";
 VAL_ 1369 F1_Status 0 "OK" 2 "Warning";
+VAL_ 1536 FunctionCode 1 "PlugIn" 2 "Start" 3 "LimitCurrent" 4 "Finished";
+VAL_ 1536 F1_Connector 1 "Type 2 (AC)" 2 "CCS Combo 2 (DC)";
+VAL_ 1536 F3_Reason 1 "Battery too hot" 2 "Battery too cold" 3 "Station overloaded";
+VAL_ 1536 F4_Reason 1 "Target reached" 2 "Stopped by driver" 3 "Fault";
+VAL_ 1552 FunctionCode 1 "Overview" 2 "ModuleVoltages";
+VAL_ 1552 F1_Cooling 0 "Off" 1 "On" 2 "Maximum";
+VAL_ 1568 FunctionCode 1 "NewFault" 2 "FaultCleared";
+VAL_ 1568 F1_FunctionCode 16 "Battery" 32 "Station";
+VAL_ 1568 F1_F16_FunctionCode 1 "ModuleTooHot" 2 "ModuleVoltageLow";
+VAL_ 1568 F1_F16_F1_Severity 1 "Information" 2 "Power reduced" 3 "Emergency stop";
+VAL_ 1568 F1_F32_FunctionCode 1 "ConnectionLost";
 SG_MUL_VAL_ 1367 F16_PowerMode FunctionCode 16-31;
 SG_MUL_VAL_ 1367 F16_BatteryPercent FunctionCode 16-31;
 SG_MUL_VAL_ 1368 F1_FunctionCode FunctionCode 1-1;
@@ -84,3 +211,50 @@ SG_MUL_VAL_ 1368 F1_F16_F1_Humidity F1_F16_FunctionCode 1-1;
 SG_MUL_VAL_ 1368 F1_F16_F2_DoorState F1_F16_FunctionCode 2-2;
 SG_MUL_VAL_ 1368 F1_F32_Relay F1_FunctionCode 32-32;
 SG_MUL_VAL_ 1368 F2_Uptime FunctionCode 2-2;
+SG_MUL_VAL_ 1568 F1_FunctionCode FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_PayloadLength FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_FunctionCode F1_FunctionCode 16-16;
+SG_MUL_VAL_ 1568 F1_F16_PayloadLength F1_FunctionCode 16-16;
+SG_MUL_VAL_ 1568 F1_F16_F1_Severity F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Module F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Limit F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_PackVoltage F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_StateOfCharge F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_OutsideTemperature F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_CoolingFan F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Odometer F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_60s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_55s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_50s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_45s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_40s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_35s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_30s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_25s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_20s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_15s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_10s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Temperature_5s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_60s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_55s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_50s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_45s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_40s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_35s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_30s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_25s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_20s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_15s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_10s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F1_Current_5s_ago F1_F16_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F1_F16_F2_Module F1_F16_FunctionCode 2-2;
+SG_MUL_VAL_ 1568 F1_F16_F2_Voltage F1_F16_FunctionCode 2-2;
+SG_MUL_VAL_ 1568 F1_F16_F2_Limit F1_F16_FunctionCode 2-2;
+SG_MUL_VAL_ 1568 F1_F32_FunctionCode F1_FunctionCode 32-32;
+SG_MUL_VAL_ 1568 F1_F32_PayloadLength F1_FunctionCode 32-32;
+SG_MUL_VAL_ 1568 F1_F32_F1_SilentFor F1_F32_FunctionCode 1-1;
+SG_MUL_VAL_ 1568 F2_Module FunctionCode 2-2;
+SG_MUL_VAL_ 1568 F2_Temperature FunctionCode 2-2;
+SG_MUL_VAL_ 1568 F2_ActiveFor FunctionCode 2-2;

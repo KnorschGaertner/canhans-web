@@ -363,21 +363,19 @@ function physical(s, raw) {
   return String(scaled) + (s.unit ? ' ' + s.unit : '');
 }
 
-function decodeFunction(m, data, result) {
-  const text = levels => {
-    const [level, ...inner] = levels;
-    if (level.truncated) return ['Truncated header'];
-    const parts = [!hasCode(level.layout) ? level.fn.name : 'FunctionCode=0x' +
-      hex(level.code).padStart(level.layout.signals[0].bits / 4, '0') + ' (' + (level.fn?.name ?? 'Unknown') + ')'];
-    if (hasLength(level.layout)) parts.push('Length=' + level.length);
-    if (inner.length) parts.push('Payload={' + text(inner).join(' · ') + '}');
-    for (const { number, field, text } of level.items) {
-      parts.push((field?.name || 'Byte ' + number) + '=' + text + (field?.comment ? ' (' + field.comment + ')' : ''));
-    }
-    if (level.available < level.length) parts.push('Truncated payload (' + level.available + '/' + level.length + ')');
-    return parts;
-  };
-  return [...result, ...text(decodeLevels(m, data))].join(' · ');
+function levelRows(levels) {
+  const [level, ...inner] = levels;
+  if (level.truncated) return [{ text: 'Truncated header', warn: true }];
+  const name = level.fn?.name ?? 'Unknown';
+  const rows = [hasCode(level.layout) ? { key: 'FunctionCode',
+    text: '0x' + hex(level.code).padStart(level.layout.signals[0].bits / 4, '0') + ' (' + name + ')' } : { label: 'Function', text: name }];
+  if (hasLength(level.layout)) rows.push({ key: 'Length', text: String(level.length) });
+  if (inner.length) rows.push({ key: 'Payload', children: levelRows(inner) });
+  for (const { number, field, value, text } of level.items) {
+    rows.push(field ? { key: field.name || 'Byte ' + number, text, note: field.comment } : { key: 'Byte ' + number, text, number, byte: value });
+  }
+  if (level.available < level.length) rows.push({ text: 'Truncated payload (' + level.available + '/' + level.length + ')', warn: true });
+  return rows;
 }
 
 export function validate(messages) {
@@ -557,32 +555,36 @@ function rawValue(s, data) {
   return s.signed ? BigInt.asIntN(s.bits, n) : n;
 }
 
-function decodeTags(data, tags) {
-  const result = [];
+function tagRows(data, tags) {
+  const rows = [];
   for (let i = 0; i < data.length;) {
     const type = data[i++], len = data[i++];
     const tag = tags.find(t => t.type === type);
-    const name = tag?.name || '0x' + hex(type).padStart(2, '0');
-    if (len === undefined || i + len > data.length) { result.push(name + ': truncated'); break; }
+    const key = tag?.name || '0x' + hex(type).padStart(2, '0');
+    if (len === undefined || i + len > data.length) { rows.push({ text: key + ': truncated', warn: true }); break; }
     const bytes = data.subarray(i, i + len);
     i += len;
+    if (tag?.kind === 'group') { rows.push({ key, children: tagRows(bytes, tag.children) }); continue; }
     let value;
-    if (tag?.kind === 'group') value = '{' + decodeTags(bytes, tag.children) + '}';
-    else if (tag?.kind === 'text') value = new TextDecoder().decode(bytes);
+    if (tag?.kind === 'text') value = new TextDecoder().decode(bytes);
     else if (len && ['unsigned', 'signed'].includes(tag?.kind)) {
       let n = 0n;
       for (const b of bytes) n = (n << 8n) | BigInt(b);
       value = tag.kind === 'signed' ? BigInt.asIntN(len * 8, n) : n;
     } else value = Array.from(bytes, b => hex(b).padStart(2, '0')).join(' ');
-    result.push(name + '=' + value);
+    rows.push({ key, text: String(value) });
   }
-  return result.join(' · ');
+  return rows;
 }
 
-export function decode(m, data) {
-  const result = [m.name];
-  if (m.comment) result.push(m.comment);
-  if (m.functions) return decodeFunction(m, data, result);
+// The decoded message as { name, note, rows }. A row has a key with a text or children. Rows without a key
+// are remarks or, with a label, the only function of a layout. byte marks a byte without a definition.
+export function decodeTree(m, data) {
+  const tree = { name: m.name, note: m.comment, rows: [] };
+  if (m.functions) {
+    tree.rows = levelRows(decodeLevels(m, data));
+    return tree;
+  }
   const selector = m.signals.find(s => s.mux === 'M');
   const mode = selector && rawValue(selector, data);
   for (const s of m.signals) {
@@ -590,14 +592,17 @@ export function decode(m, data) {
       if (mode === null || !s.ranges.some(([a, b]) => mode >= a && mode <= b)) continue;
     } else if (s.mux && s.mux !== 'M' && s.mux !== 'm' + mode) continue;
     const raw = rawValue(s, data);
-    let value = 'truncated';
-    if (raw !== null) {
-      value = s.values[raw] ?? physical(s, raw);
-    }
-    result.push(s.name + '=' + value + (s.comment ? ' (' + s.comment + ')' : ''));
+    tree.rows.push({ key: s.name, text: raw === null ? 'truncated' : s.values[raw] ?? physical(s, raw), note: s.comment, warn: raw === null });
   }
-  if (m.tlv) result.push(decodeTags(data.subarray(m.tlv.start), m.tlv.tags));
-  return result.join(' · ');
+  if (m.tlv) tree.rows.push(...tagRows(data.subarray(m.tlv.start), m.tlv.tags));
+  return tree;
+}
+// The same in a single line of text.
+export function decode(m, data) {
+  const flat = rows => rows.map(({ key, text, note, children }) => (key ? key + '=' : '') +
+    (children ? '{' + flat(children) + '}' : text) + (note ? ' (' + note + ')' : '')).join(' · ');
+  const { name, note, rows } = decodeTree(m, data);
+  return [name, note, flat(rows)].filter(Boolean).join(' · ');
 }
 
 export async function readDbcFile(file) {

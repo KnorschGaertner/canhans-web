@@ -3,6 +3,7 @@ import { setupCatalog } from './catalog.js';
 import { createFlow, sendFrames } from './isotp.js';
 import { readAsc, writeAsc } from './asc.js';
 import { GsUsb, FEATURE, VID, PID, lenToDlc, dlcToLen } from './gs_usb.js';
+import { showDecoded } from './tree.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const hex = (v, w) => v.toString(16).toUpperCase().padStart(w, '0');
@@ -313,38 +314,113 @@ function formatLine(f) {
   return { cls: f.dir === 'tx' ? 'tx' : '', text: `${t}  ${ch}  ${dir}  ${kind}  ${id}  ${len}  ${data}` };
 }
 
+// Frames stay one line each. A click opens the decoded message below, with all its frames if it was split.
+const opened = new Set(); // frames with an open message
+const rows = new WeakMap(); // frame -> its line on the page
+
 function lineEl(f) {
   const { cls, text } = formatLine(f);
   const d = document.createElement('div');
   if (cls) d.className = cls;
   d.textContent = text;
+  d.frame = f;
+  rows.set(f, d);
   if (f.dir !== 'err' && !f.rtr) {
     d.classList.add('inspectable');
-    d.title = 'Open this frame in the DBC editor';
-    d.onclick = () => {
-      if (!window.getSelection().toString()) editFrame(f);
+    d.title = 'Show or hide the decoded message';
+    d.onclick = (e) => {
+      if (!e.target.closest('.details') && !window.getSelection().toString()) toggle(f);
     };
-    const decoded = interpret(f);
-    if (decoded) {
-      const row = document.createElement('div');
-      row.className = 'decoded';
-      row.textContent = decoded;
-      d.append(row);
-    }
+    if (opened.size) showMessage(f, d);
   }
   return d;
 }
 
-function flushRender() {
+function toggle(f) {
+  const group = framesOf(f), box = $('#dump'), row = rows.get(f);
+  const open = !opened.has(f), top = row.getBoundingClientRect().top;
+  // A message is open below one of its frames at a time.
+  group.forEach((g) => opened.delete(g));
+  if (open) opened.add(f);
+  group.forEach((g) => { if (rows.has(g)) showMessage(g, rows.get(g)); });
+  // Keep the clicked line in place, then reveal as much of the message as fits.
+  box.scrollTop += row.getBoundingClientRect().top - top;
+  const line = row.getBoundingClientRect(), view = box.getBoundingClientRect();
+  if (open) box.scrollTop += Math.min(Math.max(0, line.bottom - view.top - box.clientHeight), line.top - view.top);
+}
+
+function showMessage(f, row) {
+  const open = opened.has(f), group = framesOf(f);
+  row.classList.toggle('open', open);
+  row.classList.toggle('member', group.length > 1 && group.some((g) => opened.has(g)));
+  $('.details', row)?.remove();
+  if (open) row.append(messageEl(f));
+}
+
+const SHOWN_FRAMES = 8, SHOWN_BYTES = 64;
+function messageEl(f) {
+  const { decoded, transfer, done } = inspect(f);
+  const add = (parent, tag, cls, text = '') => {
+    const e = parent.appendChild(document.createElement(tag));
+    e.className = cls;
+    e.textContent = text;
+    return e;
+  };
+  const box = document.createElement('div');
+  box.className = 'details';
+  if (transfer) {
+    const { frames, received, data } = transfer, list = add(box, 'div', 'parts');
+    const part = (name, info, bytes, cls = '') => {
+      add(list, 'span', 'part ' + cls, name);
+      add(list, 'span', 'ts', info);
+      add(list, 'span', 'bytes', bytes);
+    };
+    const last = frames.length - 1, skipped = frames.length > SHOWN_FRAMES ? frames.length - SHOWN_FRAMES + 1 : 0;
+    frames.forEach((g, i) => {
+      if (skipped && i >= last - skipped && i < last) {
+        if (i === last - skipped) part('…', '', `${skipped} more consecutive frames`);
+        return;
+      }
+      const name = !last && done ? 'Single' : !i ? 'First' : i === last && done ? 'Last' : 'Consecutive';
+      part(name, (g.t / 1e6).toFixed(6), hexBytes(g.data), g === f ? 'current' : '');
+    });
+    part('Joined', `${received} bytes`, hexBytes(data.subarray(0, Math.min(received, SHOWN_BYTES))) + (received > SHOWN_BYTES ? ' …' : ''), 'joined');
+  }
+  showDecoded(add(box, 'div', 'decoded'), decoded);
+  add(box, 'button', 'small', 'Open in DBC editor ↗').onclick = () => editFrame(f);
+  return box;
+}
+
+// The open message closest to the top of the page, if any.
+const openRow = () => [...opened].map((f) => rows.get(f)).filter((row) => row?.isConnected).sort((a, b) => a.offsetTop - b.offsetTop)[0];
+function reveal(row) {
   const box = $('#dump');
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - 10;
+}
+
+function flushRender() {
+  const box = $('#dump'), view = box.getBoundingClientRect();
+  // New frames must not push away a message someone is reading.
+  const reading = [...opened].some((f) => {
+    const line = rows.get(f)?.getBoundingClientRect();
+    return line?.height && line.bottom > view.top && line.top < view.bottom;
+  });
+  const follow = !reading && box.scrollHeight - box.scrollTop - box.clientHeight < 30;
   const frag = document.createDocumentFragment();
   for (const f of pendingRender) if (visible(f)) frag.appendChild(lineEl(f));
+  // An open message grows while its frames arrive.
+  if (opened.size) {
+    const fresh = new Set(pendingRender);
+    for (const f of opened) if (rows.has(f) && framesOf(f).some((g) => fresh.has(g))) showMessage(f, rows.get(f));
+  }
   pendingRender = [];
   $('.empty', box)?.remove();
   box.appendChild(frag);
-  while (box.childElementCount > MAX_DOM) box.firstElementChild.remove();
-  if (atBottom) box.scrollTop = box.scrollHeight;
+  while (box.childElementCount > MAX_DOM) {
+    opened.delete(box.firstElementChild.frame);
+    box.firstElementChild.remove();
+  }
+  if (follow) box.scrollTop = box.scrollHeight;
 }
 
 function showFilePage() {
@@ -354,6 +430,7 @@ function showFilePage() {
   const box = $('#dump');
   box.replaceChildren(...slice.map(lineEl));
   box.scrollTop = 0;
+  if (openRow()) reveal(openRow());
   $('#asc-info').textContent = [
     name, `${slice.length ? first + 1 : 0}–${first + slice.length} of ${matches.length} matching (${frames.length} total)`,
     skipped && `${skipped} invalid frames skipped`,
@@ -365,6 +442,7 @@ function showFilePage() {
 
 function setFile(file) {
   imported = file;
+  opened.clear();
   if (file) trackAll(file.frames);
   $('#asc-view').hidden = !file;
   $('#dump-pause').hidden = $('#dump-clear').hidden = !!file;
@@ -389,7 +467,8 @@ function rerender() {
     return;
   }
   flushRender();
-  box.scrollTop = box.scrollHeight;
+  if (openRow()) reveal(openRow());
+  else box.scrollTop = box.scrollHeight;
 }
 
 function saveLog() {
@@ -578,6 +657,7 @@ $('#dump-pause').addEventListener('click', (e) => {
 });
 $('#dump-clear').addEventListener('click', () => {
   lines.length = 0;
+  opened.clear();
   chUi.forEach(({ stats }) => Object.assign(stats, { rx: 0, tx: 0, err: 0, lastRx: 0, lastTx: 0 }));
   resetDumpClock();
   rerender();
@@ -687,7 +767,7 @@ const catalog = setupCatalog({
     $('#tx-data').focus({ preventScroll: true });
   },
 });
-const { interpret, editFrame, track, trackAll } = setupDecoder({
+const { inspect, framesOf, editFrame, track, trackAll } = setupDecoder({
   catalog,
   history: () => ({ recent: lines, file: imported?.frames ?? [] }),
   refresh: () => imported ? showFilePage() : rerender(),

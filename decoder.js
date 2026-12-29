@@ -1,4 +1,4 @@
-import { readDbcFile, validate, key, decode, isSegmented } from './dbc.js';
+import { readDbcFile, validate, key, decodeTree, isSegmented } from './dbc.js';
 import { createAssembler } from './isotp.js';
 
 const $ = id => document.getElementById('dbc-' + id);
@@ -6,13 +6,15 @@ const $ = id => document.getElementById('dbc-' + id);
 export function setupDecoder({ refresh, example, history, catalog }) {
   let active = new Map(), filename = '';
   const editors = new WeakMap();
-  // Which part of a long message a frame carries. Live frames arrive one by one.
-  let parts = new WeakMap(), live = createAssembler();
+  // The split message each frame belongs to. Live frames arrive one by one.
+  let transfers = new WeakMap(), live = createAssembler();
 
   function track(f, assembler = live) {
     const m = f.dir !== 'err' && !f.rtr && active.get(key(f));
     const part = m && isSegmented(m) && assembler.push(f);
-    if (part) parts.set(f, part);
+    if (!part) return;
+    transfers.set(f, part.transfer);
+    (part.transfer.frames ??= []).push(f);
   }
   function trackAll(frames) {
     const assembler = createAssembler();
@@ -24,12 +26,11 @@ export function setupDecoder({ refresh, example, history, catalog }) {
     validate(messages);
     active = new Map(messages.map(m => [key(m), m]));
     filename = name;
-    parts = new WeakMap();
+    transfers = new WeakMap();
     const { recent, file } = history();
     live = trackAll(recent);
     trackAll(file);
     catalog.install(messages);
-    $('enabled').checked = true;
     $('status').textContent = name + ' · ' + messages.length + ' messages';
     $('error').textContent = '';
     refresh();
@@ -48,15 +49,14 @@ export function setupDecoder({ refresh, example, history, catalog }) {
     if (file) load(file);
   };
   $('demo').onclick = () => load();
-  $('enabled').onchange = refresh;
   $('edit').onclick = () => editFrame();
 
   // Each editor has its own draft. Only an explicit Apply replaces the live decoder.
   function editFrame(frame) {
     const tab = window.open('editor.html#analyzer', '_blank');
     if (!tab) { $('error').textContent = 'Allow pop-ups to open the DBC editor.'; return; }
-    const part = frame && parts.get(frame);
-    if (part) frame = { ...frame, data: part.transfer.data.slice(0, part.transfer.received) };
+    const transfer = frame && transfers.get(frame);
+    if (transfer) frame = { ...frame, data: transfer.data.slice(0, transfer.received) };
     editors.set(tab, { frame, messages: [...active.values()], filename });
   }
   window.addEventListener('message', e => {
@@ -73,14 +73,17 @@ export function setupDecoder({ refresh, example, history, catalog }) {
     editors.set(window.opener, {});
     window.opener.postMessage({ type: 'analyzer-ready' }, location.origin);
   }
-  function interpret(f) {
-    const m = $('enabled').checked && active.get(key(f));
-    if (!m) return '';
-    if (!isSegmented(m)) return decode(m, f.data);
-    const part = parts.get(f);
-    if (!part) return '';
-    if (part.done) return decode(m, part.transfer.data);
-    return m.name + ' · ' + (part.error ?? part.received + ' of ' + part.transfer.total + ' bytes');
+  // All frames of the message f belongs to, in order.
+  const framesOf = f => transfers.get(f)?.frames ?? [f];
+  // Returns decoded for showDecoded in tree.js and, for a split message, its transfer with all frames so far.
+  function inspect(f) {
+    const m = active.get(key(f));
+    if (!m) return { decoded: active.size ? 'The loaded DBC does not define this CAN ID.' : 'No DBC loaded. Choose Open .dbc to decode this frame.' };
+    if (!isSegmented(m)) return { decoded: decodeTree(m, f.data) };
+    const transfer = transfers.get(f);
+    if (!transfer) return { decoded: m.name + ' · ' + (f.data[0] >> 4 === 3 ? 'Flow control from the receiver' : 'The first frame of this message is missing') };
+    const { data, received, total, error } = transfer, done = !error && received === total;
+    return { transfer, done, decoded: done ? decodeTree(m, data) : m.name + ' · ' + (error ? error + ' · ' : '') + received + ' of ' + total + ' bytes' };
   }
-  return { interpret, editFrame, track, trackAll };
+  return { inspect, framesOf, editFrame, track, trackAll };
 }

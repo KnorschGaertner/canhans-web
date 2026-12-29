@@ -19,13 +19,26 @@ firmware (USB ID `1209:ca01`).
 
 ## Decode and edit DBC files
 
-Use **Try example** to open the bundled demo.dbc and demo.asc without an adapter. Look for ID 555
-(temperature, state and charge), 556 (CAN FD), 557 (function codes) 558 (nested function codes)
-and 559 (a long message split across frames). **Open .dbc** applies a database to both live
-and imported frames on all channels. The decoder matches the CAN ID and extended flag. The extra
-line under each frame is display-only. ASC and candump downloads retain the raw data.
+Use **Try example** to open the bundled demo.dbc and demo.asc without an adapter. IDs 555 to 559 show one feature each: 555
+fixed signals, 556 CAN FD, 557 function codes, 558 nested function codes and 559 a long message split across frames.
 
-Choose **DBC editor** or click a data frame to open the editor in another tab. The selected
+IDs 600, 610 and 620 tell a story, an electric car at a fast charger:
+
+| Time | ID | What happens |
+|---|---|---|
+| 2 s | 600 | The car is plugged in and requests 148 A up to 80 %. |
+| 10 s | 610 | The battery reports its state and the voltages of all 32 modules (68 bytes, 10 classic frames). Module 17 is the lowest. |
+| 600 s | 610 | The hottest module has reached 54.8 °C. |
+| 624 s | 620 | Fault: module 17 is too hot. The report (76 bytes, 2 CAN FD frames) holds the values at that moment and the last 60 seconds. |
+| 624.5 s | 600 | The current is limited to 60 A. |
+| 901 s | 620 | The module has cooled down and the fault is cleared. |
+| 2316 s | 600 | Charging ends at 80 % with 18.9 kWh. |
+
+**Open .dbc** applies a database to both live
+and imported frames on all channels. The decoder matches the CAN ID and extended flag. The candump keeps
+one line per frame. Click a line to decode it: the values appear below, one per line and indented similar to YAML. Click it again to close it. ASC and candump downloads retain the raw data.
+
+Choose **DBC editor**, or **Open in DBC editor** below an open frame, to open the editor in another tab. That
 frame supplies the message ID and sample bytes. You can also open [editor.html](editor.html)
 directly to explore the example without connecting an adapter. **New** starts an empty database
 with one editable message. Search by name or hexadecimal ID in the sidebar.
@@ -127,8 +140,8 @@ The line next to the message name shows the result, such as `20 bytes · split i
 ISO-TP (ISO 15765-2, normal addressing). **Advanced** under the message name uses it for short messages too. Imported messages of 9 to
 64 bytes are set to CAN FD unless they are marked as split.
 
-The analyzer joins the frames and decodes the message at its last frame. Earlier frames show the progress, and a gap is reported.
-Clicking any of them opens the joined data in the editor. The analyzer only listens here: it does not
+Click any frame of a split message in the analyzer: it marks all frames of the message, lists them from first to last with the
+joined data and decodes it. An incomplete message shows its progress, and a gap is reported. **Open in DBC editor** takes over the joined data. The analyzer only listens here: it does not
 answer incoming long messages with flow control frames. DBC files keep the full length. A `CANhans_ISOTP_v1` comment marks the messages that are split.
 
 ### Define messages with an AI
@@ -218,6 +231,7 @@ Then open `http://localhost:8000`.
 | `dbc.js`, `decoder.js` | DBC codec and analyzer integration |
 | `encode.js`, `catalog.js` | build message data from values, and the list to send from a DBC |
 | `editor.html`, `editor.css`, `editor.js` | Standalone DBC editor |
+| `tree.js` | shows a decoded message as indented lines |
 | `isotp.js` | splits, sends and joins long messages (ISO-TP) |
 | `connect.html`, `tools/pack.mjs` | installation guide for users, and the packages it offers |
 | `mcp/server.mjs`, `mcp/definition.mjs` | MCP server for the editor: tools, local page and the JSON format the AI uses |
