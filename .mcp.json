@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "canhans-dbc": { "command": "node", "args": ["mcp/server.mjs"] }
+  }
+}

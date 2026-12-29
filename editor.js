@@ -329,6 +329,7 @@ function previewFunctions(m, data) {
 }
 function apply() {
   error('');
+  pushState();
   $('title').textContent = filename || 'Untitled.dbc';
   $('status').textContent = dirty ? 'Unsaved changes' : filename === 'demo.dbc' ? 'Example database' : 'Ready';
   $('apply').disabled = $('save').disabled = true;
@@ -1285,5 +1286,161 @@ window.addEventListener('message', e => {
   } else if (e.data?.type === 'analyzer-ready') sendDatabase();
   else if (e.data?.type === 'dbc-applied') $('status').textContent = dirty ? 'Applied · File unsaved' : 'Applied to analyzer';
 });
-if (analyzer && !analyzer.closed) analyzer.postMessage({ type: 'editor-ready' }, location.origin);
+
+// Live connection to mcp/server.mjs on this computer. The server holds the shared database. Edits
+// here go there, edits by the AI arrive as events. It serves this page itself as editor.html#mcp,
+// the hosted page finds it at the port in #mcp=8155 or through the Connect button.
+// The site is always current, but the server is installed. latest is its newest release, and
+// servers from the protocol oldest on can still connect. Raise protocol with an incompatible change.
+const bridge = { latest: '1.0.0', protocol: 1, oldest: 1 };
+const setup = 'connect.html';
+let link = null;
+const snapshot = () => JSON.stringify({ messages, filename, dirty, selected: current()?.name ?? null });
+async function pushState() {
+  const active = link;
+  if (!active?.instance || active.busy || active.receiving) return;
+  const state = snapshot();
+  if (state === active.synced) return;
+  active.busy = true;
+  let sent = false;
+  try {
+    const response = await fetch(active.address + 'mcp/state', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: `{"client":"${active.client}","base":${active.revision},"state":${state}}` });
+    if (response.ok) {
+      const { revision } = await response.json();
+      if (revision > active.revision) Object.assign(active, { revision, synced: state });
+      sent = true;
+    }
+  } catch { /* The next event brings both sides together again. */ }
+  active.busy = false;
+  // Something may have been typed meanwhile. After a conflict, the newer state is already on its way.
+  if (sent && active === link) pushState();
+}
+function receive(state) {
+  if (state.protocol < bridge.oldest) return disconnect('Update the MCP server to connect', true);
+  if (state.protocol > bridge.protocol) return disconnect('This page is older than the MCP server · Reload it');
+  link.outdated = isOlder(state.version, bridge.latest);
+  const fresh = link.instance !== state.instance;
+  // A server nobody has used yet takes over what is open here, also after the AI client was restarted.
+  const own = dirty || (!!filename && filename !== 'demo.dbc') || !!link.instance;
+  if (fresh && own && !state.revision) {
+    Object.assign(link, { instance: state.instance, revision: 0, synced: '' });
+    showLink();
+    return pushState();
+  }
+  if (fresh && link.instance) return disconnect('Disconnected · Another AI session uses this address');
+  if (fresh && own && !confirm('Replace what is open here with the messages of the AI session?')) return disconnect('');
+  if (!fresh && state.revision <= link.revision) {
+    showLink();
+    return pushState();
+  }
+  Object.assign(link, { instance: state.instance, revision: state.revision, receiving: true });
+  const old = current(), path = old?.functions ? pathOf(old).map(fn => fn.code) : [];
+  // Unchanged messages stay the same objects, which keeps selections and focused inputs alive.
+  const known = new Map(messages.map(m => [JSON.stringify(m), m]));
+  messages = state.messages.map(m => known.get(JSON.stringify(m)) ?? m);
+  filename = state.filename;
+  if (!messages.length) add();
+  dirty = state.dirty;
+  const editing = fields.contains(document.activeElement) && document.activeElement.matches('input, select');
+  const find = k => messages.findIndex(m => key(m) === k);
+  const wanted = editing || state.focus === undefined ? -1 : find(state.focus);
+  selected = Math.max(0, wanted >= 0 ? wanted : old ? find(key(old)) : 0);
+  const m = current();
+  if (m === old) apply();
+  else {
+    typing = null;
+    if (m.functions) {
+      // Reopen the same function if it still exists.
+      const chain = [];
+      if (old && key(old) === key(m)) for (const code of path) {
+        const fn = layoutOf(chain.at(-1) ?? m)?.functions.find(f => f.code === code);
+        if (!fn) break;
+        chain.push(fn);
+      }
+      open(m, chain);
+    }
+    if (!old || key(old) !== key(m)) {
+      showByte(0);
+      showPart('payload');
+    }
+    render();
+  }
+  Object.assign(link, { receiving: false, synced: snapshot() });
+  showLink();
+}
+// Compares versions such as 1.10.0 number by number.
+function isOlder(version, other) {
+  const a = version.split('.').map(Number), b = other.split('.').map(Number);
+  const i = b.findIndex((n, at) => n !== a[at]);
+  return i >= 0 && !(a[i] > b[i]);
+}
+function linkStatus(text, update = false) {
+  const box = $('link');
+  box.textContent = text;
+  if (update) {
+    box.append(text ? ' · ' : '');
+    const a = el(box, 'a', 'Update');
+    Object.assign(a, { href: setup, target: '_blank', rel: 'noopener' });
+  }
+  $('connect').textContent = link ? 'Disconnect from AI' : 'Connect to AI';
+}
+const showLink = () => linkStatus(link.outdated ? '● Connected to AI · New version ' + bridge.latest : '● Connected to AI', link.outdated);
+function disconnect(text, update) {
+  link?.events.close();
+  link = null;
+  if (!messages.length) startEmpty();
+  linkStatus(text, update);
+}
+// Something to edit while there is no database yet.
+function startEmpty() {
+  install([], '');
+  dirty = false;
+  apply();
+}
+function connect(address) {
+  link = { address, client: crypto.randomUUID(), revision: -1, synced: '' };
+  linkStatus('Connecting to AI…');
+  listen(link);
+}
+function listen(mine) {
+  const events = mine.events = new EventSource(mine.address + 'mcp/events?client=' + mine.client);
+  events.onmessage = e => { if (link === mine) receive(JSON.parse(e.data)); };
+  events.onerror = () => {
+    if (link !== mine) return;
+    if (events.readyState === EventSource.CLOSED) return disconnect('AI not reachable');
+    if (!messages.length) startEmpty();
+    linkStatus('○ AI not reachable · Trying again…');
+  };
+}
+// The browser can keep a page it left for the Back button. The AI must not count it as open.
+window.addEventListener('pagehide', () => link?.events.close());
+window.addEventListener('pageshow', e => { if (e.persisted && link) listen(link); });
+const local = port => `http://127.0.0.1:${port}/`;
+// Every AI session has its own server. Prefer one without an editor.
+async function findServer() {
+  linkStatus('Looking for your AI…');
+  const found = await Promise.all(Array.from({ length: 20 }, async (_, i) => {
+    try {
+      const info = await (await fetch(local(8155 + i) + 'mcp/info')).json();
+      return info.name === 'canhans-dbc' ? info : null;
+    } catch { return null; }
+  }));
+  const servers = found.filter(Boolean);
+  if (link) return;
+  const server = servers.find(s => !s.editors) ?? servers[0];
+  if (server) {
+    connect(local(server.port));
+    // Reloading the page connects again. A tab of the analyzer keeps its own address.
+    if (!analyzer) history.replaceState(null, '', '#mcp=' + server.port);
+  } else linkStatus('No AI session found. Start your AI app, or choose “How to connect an AI” below. Allow access to this device if the browser asks.');
+}
+$('connect').onclick = () => {
+  if (!link) return findServer();
+  disconnect('');
+  if (!analyzer) history.replaceState(null, '', location.pathname);
+};
+const linkPort = location.hash.match(/^#mcp(?:=(\d{1,5}))?$/);
+if (linkPort) connect(linkPort[1] ? local(linkPort[1]) : '');
+else if (analyzer && !analyzer.closed) analyzer.postMessage({ type: 'editor-ready' }, location.origin);
 else await load();

@@ -131,6 +131,19 @@ The analyzer joins the frames and decodes the message at its last frame. Earlier
 Clicking any of them opens the joined data in the editor. The analyzer only listens here: it does not
 answer incoming long messages with flow control frames. DBC files keep the full length. A `CANhans_ISOTP_v1` comment marks the messages that are split.
 
+### Define messages with an AI
+
+Describe a message in a chat or hand over a data sheet, and an AI such as Claude defines it while you watch and edit in the DBC
+editor. For example: *Define message 0x321 with the speed in bytes 0 and 1, big endian, 0.1 km/h.*
+
+1. Install the helper once with [Connect an AI](https://knorschgaertner.github.io/canhans-web/connect.html). It covers Claude Desktop, Claude Code, Codex and others.
+2. Write *Open the DBC editor* in a new chat, or choose **Connect to AI** in the open editor.
+
+The helper is an MCP server on your computer. DBC files are not sent to the website, but your AI provider receives what the AI
+reads. It never sends CAN frames.
+
+**[The guide](docs/mcp.md)** has more examples, help with problems, all tools and settings, and how to develop and release the server.
+
 ### File compatibility
 
 Legacy CANhans TLV rules remain readable and are preserved as reserved bytes in the fixed layout.
@@ -142,6 +155,7 @@ network metadata and other unsupported records. Input supports UTF-8 and Windows
 
 Run the decoder tests with `node tools/dbc.test.mjs` and `node tools/isotp.test.mjs` and the editor tests with `node tools/editor.test.mjs`
 (needs Chromium, or set `CHROME` to another Chromium-based browser).
+Test the MCP server with `node tools/mcp.test.mjs`, which needs Chromium too.
 
 ## Vector ASC logs
 
@@ -205,6 +219,9 @@ Then open `http://localhost:8000`.
 | `encode.js`, `catalog.js` | build message data from values, and the list to send from a DBC |
 | `editor.html`, `editor.css`, `editor.js` | Standalone DBC editor |
 | `isotp.js` | splits, sends and joins long messages (ISO-TP) |
+| `connect.html`, `tools/pack.mjs` | installation guide for users, and the packages it offers |
+| `mcp/server.mjs`, `mcp/definition.mjs` | MCP server for the editor: tools, local page and the JSON format the AI uses |
+| `docs/mcp.md` | guide and reference for the MCP server |
 | `asc.js` | Vector ASC reader and writer |
 | `app.js`, `index.html`, `style.css` | the page; no build step, no dependencies |
 | `tools/webusb_selftest.mjs` | runs `gs_usb.js` against a real adapter through node-usb's WebUSB implementation |
