@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect an AI · CANhans</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="editor.css">
+  <style>
+    main { display: block; max-width: 760px; }
+    main > * { margin-bottom: 16px; }
+    .card p { margin: 8px 0; }
+    .card ol { margin: 8px 0; padding-left: 20px; }
+    .card li { margin: 6px 0; }
+    .command { display: flex; gap: 8px; align-items: start; margin: 10px 0; }
+    .command pre { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--dump-bg); color: var(--dump-text);
+      font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .download { display: inline-block; padding: 8px 14px; border-radius: 8px; background: var(--accent); color: var(--accent-text); font-weight: 600; text-decoration: none; }
+    summary { cursor: pointer; }
+  </style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">CANhans</span><h1>Connect an AI</h1></div>
+  <div class="tools"><a href="editor.html">DBC editor</a></div>
+</header>
+<main>
+  <p>Describe your CAN messages in a chat or hand over a data sheet. Your AI defines them while you watch and edit in the DBC editor.
+    For this you install a small helper, an MCP server, once on your computer.</p>
+  <p id="problem" role="alert" hidden></p>
+  <section class="card">
+    <h2>1. Install it in your AI app</h2>
+    <div class="tabs" id="tabs" role="group" aria-label="AI app"></div>
+    <div data-app="Claude Desktop">
+      <ol>
+        <li><a class="download" id="extension" download>Download the extension</a></li>
+        <li>Open the file with Claude Desktop, or choose it there under <strong>Settings → Extensions → Advanced settings → Install extension</strong>.</li>
+        <li>Confirm <strong>Install</strong>. Claude may warn that it can access your computer: it reads and saves the .dbc files you ask for.</li>
+      </ol>
+    </div>
+    <div data-app="Claude Code">
+      <p>Needs <a href="https://nodejs.org" target="_blank" rel="noopener">Node.js</a> 22.7 or newer. Run this in a terminal, then start <code>claude</code>:</p>
+      <div class="command"><pre id="claude"></pre></div>
+      <p class="muted small">Remove it with <code>claude mcp remove --scope user canhans-dbc</code></p>
+    </div>
+    <div data-app="Codex">
+      <p>Needs <a href="https://nodejs.org" target="_blank" rel="noopener">Node.js</a> 22.7 or newer. Run this in a terminal, then start <code>codex</code>:</p>
+      <div class="command"><pre id="codex"></pre></div>
+      <p class="muted small">Remove it with <code>codex mcp remove canhans-dbc</code></p>
+    </div>
+    <div data-app="Other">
+      <p>Any app that can start local MCP servers works. It needs <a href="https://nodejs.org" target="_blank" rel="noopener">Node.js</a> 22.7 or newer.
+        Add this to its MCP settings. Some apps, such as VS Code, call the outer key <code>servers</code>:</p>
+      <div class="command"><pre id="other"></pre></div>
+      <p class="muted small">Chats that run only on a website cannot reach your computer and do not work.</p>
+    </div>
+  </section>
+  <section class="card">
+    <h2>2. Open the editor from the chat</h2>
+    <p>Start a new chat and write:</p>
+    <div class="command"><pre>Open the DBC editor</pre></div>
+    <p>The editor opens and shows <strong>● Connected to AI</strong>. If it is open already, choose <strong>Connect to AI</strong> there.
+      Your browser may ask once whether this site may access apps or devices on your computer. Allow it.</p>
+  </section>
+  <section class="card">
+    <h2>3. Describe your messages</h2>
+    <div class="command"><pre>Define message 0x321 Vehicle: speed in bytes 0 and 1, big endian, 0.1 km/h. Then the gear in byte 2 with 0 = Neutral and 1 = First.</pre></div>
+    <p>Check the result with a recorded frame, for example <em>Check it with 01 F4 01</em>, and choose <strong>Save .dbc</strong> when you are done.</p>
+  </section>
+  <section class="card">
+    <h2>Your data</h2>
+    <p>Your DBC files are not sent to this website. They go from your browser straight to the helper on your computer. Your AI provider
+      receives what the AI reads, under your own agreement with that provider.</p>
+    <details><summary>Updating</summary>
+      <p>The editor tells you when there is a new version. In Claude Desktop, install the new extension over the old one. In a terminal, remove the
+        server and add it again with the command above. Then restart the app.</p>
+    </details>
+  </section>
+</main>
+<script type="module">
+const apps = [...document.querySelectorAll('[data-app]')], tabs = document.getElementById('tabs');
+function show(name) {
+  for (const app of apps) app.hidden = app.dataset.app !== name;
+  for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.textContent === name));
+}
+for (const { dataset: { app } } of apps) {
+  const tab = document.createElement('button');
+  tab.textContent = app;
+  tab.onclick = () => show(app);
+  tabs.append(tab);
+}
+show('Claude Desktop');
+for (const box of document.querySelectorAll('.command')) {
+  const copy = document.createElement('button');
+  copy.textContent = 'Copy';
+  copy.onclick = async () => {
+    await navigator.clipboard.writeText(box.querySelector('pre').textContent);
+    copy.textContent = 'Copied';
+    setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+  };
+  box.append(copy);
+}
+try {
+  const response = await fetch('dist/latest.json', { cache: 'no-store' });
+  if (!response.ok) throw new Error();
+  const { package: file, extension, editor } = await response.json();
+  const url = name => new URL('dist/' + name, location.href).href;
+  document.getElementById('extension').href = url(extension);
+  // npx is a script on Windows, which only cmd can start.
+  const run = [...(navigator.userAgent.includes('Windows') ? ['cmd', '/c'] : []), 'npx', '-y', url(file)];
+  // Only test builds use an editor at another address.
+  const env = editor ? { EDITOR_URL: editor } : null;
+  const option = flag => env ? ` ${flag} EDITOR_URL=${editor}` : '';
+  document.getElementById('claude').textContent = `claude mcp add --scope user canhans-dbc${option('-e')} -- ${run.join(' ')}`;
+  document.getElementById('codex').textContent = `codex mcp add canhans-dbc${option('--env')} -- ${run.join(' ')}`;
+  document.getElementById('other').textContent = JSON.stringify({ mcpServers: { 'canhans-dbc':
+    { command: run[0], args: run.slice(1), ...(env && { env }) } } }, null, 2);
+} catch {
+  const problem = document.getElementById('problem');
+  problem.hidden = false;
+  problem.textContent = 'The download is not available here. In a copy of the repository, run node tools/pack.mjs first.';
+}
+</script>
+</body>
+</html>
